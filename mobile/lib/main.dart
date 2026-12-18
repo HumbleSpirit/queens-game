@@ -1,10 +1,12 @@
 /// Queens clone — Flutter client for Android and iOS.
 /// Tap = X mark, double-tap / long-press = crown.
+library;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -401,7 +403,7 @@ class _GamePageState extends State<GamePage> {
                     value: _size,
                     items: [
                       for (var s = minSize; s <= maxSize; s++)
-                        DropdownMenuItem(value: s, child: Text('${s}×$s')),
+                        DropdownMenuItem(value: s, child: Text('$s×$s')),
                     ],
                     onChanged: (s) =>
                         s == null ? null : _newGame(daily: _isDaily, size: s),

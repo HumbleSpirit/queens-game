@@ -1,5 +1,7 @@
 /// Scoring, daily rating and leagues, ported from queens/rating.py.
 /// Rating resets daily by construction: points are bucketed by date.
+library;
+
 import 'dart:math';
 
 const List<List<Object>> leagues = [

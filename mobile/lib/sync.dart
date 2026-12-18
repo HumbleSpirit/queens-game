@@ -1,6 +1,8 @@
 /// Multi-device sync client for the FastAPI backend (server/main.py),
 /// ported from queens/sync.py. Offline results are queued in
 /// SharedPreferences and flushed on the next successful sync.
+library;
+
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;

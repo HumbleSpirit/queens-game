@@ -3,6 +3,8 @@
 /// Rules: exactly one crown per row, column and colour region;
 /// crowns may not touch, not even diagonally.
 /// Generator proves a unique solution with the solver before returning.
+library;
+
 import 'dart:math' show Random;
 
 const int minSize = 5;
