@@ -26,12 +26,13 @@ int scoreResult({
   int hints = 0,
   int mistakes = 0,
   bool daily = false,
+  int given = 0,
 }) {
-  const base = {5: 60, 6: 90, 7: 130, 8: 180, 9: 240, 10: 320};
+  const base = {5: 60, 6: 90, 7: 130, 8: 180, 9: 240, 10: 320, 11: 410, 12: 510};
   final par = 45 * pow(size - 4, 1.35).toDouble();
   final speedBonus = max(0.0, min(0.5, (par - seconds) / par));
   var points = (base[size] ?? 100) * (1.0 + speedBonus);
-  points -= 15 * hints + 10 * mistakes;
+  points -= 15 * hints + 10 * mistakes + 10 * given; // given = head start
   if (daily) points *= 1.5;
   return max(10, points.round());
 }

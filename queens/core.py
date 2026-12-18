@@ -22,13 +22,23 @@ import secrets
 from dataclasses import dataclass
 from datetime import date
 
-MIN_SIZE, MAX_SIZE = 5, 10
+MIN_SIZE, MAX_SIZE = 5, 12
 
-# Soft pastel palette, one colour per region (max 10 regions).
+# Soft pastel palette, one colour per region (max 12 regions).
 PALETTE = [
     "#f6c6d9", "#bfe3c0", "#fde9a8", "#bcd7f5", "#e3c8f5",
     "#f9d2b0", "#b8ecec", "#f5b8b8", "#d9e8b0", "#c9c9f0",
+    "#f9c6e0", "#cdeac0",
 ]
+
+# --- Random game setup weights (adjust here; mirrored in Dart core) ---
+# Random size mode: smaller boards are quicker and friendlier, 11/12 are
+# a rarer challenge (and slower to generate).  Weights are percents.
+RANDOM_SIZE_WEIGHTS = ((8, 30), (9, 25), (10, 20), (11, 15), (12, 10))
+# Pre-placed ("given") correct queens, per-mille weights: most games
+# start clean; a given queen is a small head start, so it is rare --
+# at least one in only 9% of games.  (0: 91%, 1: 5%, 2: 2.6%, 3: 1.4%)
+PREFILL_WEIGHTS = ((0, 910), (1, 50), (2, 26), (3, 14))
 
 
 @dataclass(frozen=True)
@@ -37,6 +47,7 @@ class Puzzle:
     regions: tuple  # tuple[tuple[int, ...], ...], region id per cell
     solution: tuple  # solution[row] = column of the crown
     seed: int | None = None
+    given: tuple = ()  # tuple[tuple[int,int],...] pre-placed correct queens
 
     def region_of(self, row: int, col: int) -> int:
         return self.regions[row][col]
@@ -129,39 +140,129 @@ def _grow_regions(n: int, cols: list[int], rng: SharedRng) -> list[list[int]]:
     return reg
 
 
-def find_solutions(n: int, regions, limit: int = 2) -> list[tuple]:
-    """Backtracking solver; returns up to ``limit`` solutions.
+class _BudgetExceeded(Exception):
+    """Solver node budget hit; generator restarts with fresh regions."""
 
-    Each solution is a tuple where index=row, value=crown column.
+
+def find_solutions(n: int, regions, limit: int = 2,
+                   node_budget: int | None = None) -> list[tuple]:
+    """Solver with constraint propagation; up to ``limit`` solutions.
+
+    Candidate masks per row (bit c = column c still possible).  Assigning
+    a crown eliminates its column, region and touching cells everywhere.
+    Propagation: naked singles (row with one candidate), hidden singles
+    (column / region with one possible cell).  Branching: MRV row,
+    columns ascending.  Deterministic and mirrored exactly in Dart
+    (mobile/lib/core.dart) so generation -- and the daily board -- is
+    identical on every platform.  This is what makes 11x11/12x12
+    generation feasible; the naive row-by-row solver took minutes.
+
+    ``node_budget`` bounds search nodes (generator use); exceeding it
+    raises _BudgetExceeded so a pathological board is abandoned and
+    regenerated instead of hanging.  Node counting is deterministic,
+    so desktop and mobile abandon the same boards.
     """
+    # elim[r][c][r2]: mask of columns in row r2 forbidden by crown (r, c)
+    elim = []
+    for r in range(n):
+        row = []
+        for c in range(n):
+            rid = regions[r][c]
+            per = []
+            for r2 in range(n):
+                mask = 0
+                for c2 in range(n):
+                    if (c2 == c or regions[r2][c2] == rid
+                            or (abs(r2 - r) <= 1 and abs(c2 - c) <= 1)):
+                        mask |= 1 << c2
+                per.append(mask)
+            row.append(per)
+        elim.append(row)
+    reg_cells: list[list[tuple[int, int]]] = [[] for _ in range(n)]
+    for r in range(n):
+        for c in range(n):
+            reg_cells[regions[r][c]].append((r, c))
     sols: list[tuple] = []
-    used_col: set[int] = set()
-    used_reg: set[int] = set()
-    placed: list[int] = []
+    nodes = [0]
 
-    def bt(row: int) -> None:
+    def assign(cand, assigned, r, c):
+        if not (cand[r] >> c) & 1:
+            return None
+        cand = list(cand)
+        assigned = list(assigned)
+        assigned[r] = c
+        cand[r] = 1 << c
+        e = elim[r][c]
+        for r2 in range(n):
+            if r2 != r:
+                cand[r2] &= ~e[r2]
+                if assigned[r2] < 0 and cand[r2] == 0:
+                    return None
+        return cand, assigned
+
+    def propagate(cand, assigned):
+        while True:
+            move = None
+            for r in range(n):  # naked single
+                if assigned[r] < 0 and cand[r] & (cand[r] - 1) == 0:
+                    move = (r, cand[r].bit_length() - 1)
+                    break
+            if move is None:  # hidden single column
+                for c in range(n):
+                    rows = [r for r in range(n)
+                            if assigned[r] < 0 and (cand[r] >> c) & 1]
+                    if len(rows) == 1:
+                        move = (rows[0], c)
+                        break
+                    if not rows and c not in assigned:
+                        return None
+            if move is None:  # hidden single region
+                used_regs = {regions[r][assigned[r]]
+                             for r in range(n) if assigned[r] >= 0}
+                for rid in range(n):
+                    if rid in used_regs:
+                        continue
+                    cells = [(r, c) for r, c in reg_cells[rid]
+                             if assigned[r] < 0 and (cand[r] >> c) & 1]
+                    if len(cells) == 1:
+                        move = cells[0]
+                        break
+                    if not cells:
+                        return None
+            if move is None:
+                return cand, assigned
+            res = assign(cand, assigned, *move)
+            if res is None:
+                return None
+            cand, assigned = res
+
+    def bt(cand, assigned):
         if len(sols) >= limit:
             return
-        if row == n:
-            sols.append(tuple(placed))
+        nodes[0] += 1
+        if node_budget is not None and nodes[0] > node_budget:
+            raise _BudgetExceeded
+        res = propagate(cand, assigned)
+        if res is None:
             return
-        for c in range(n):
-            rid = regions[row][c]
-            if c in used_col or rid in used_reg:
-                continue
-            if placed and abs(c - placed[-1]) <= 1:  # touching (incl. diagonal)
-                continue
-            used_col.add(c)
-            used_reg.add(rid)
-            placed.append(c)
-            bt(row + 1)
-            placed.pop()
-            used_col.remove(c)
-            used_reg.remove(rid)
+        cand, assigned = res
+        if all(a >= 0 for a in assigned):
+            sols.append(tuple(assigned))
+            return
+        r = min((r for r in range(n) if assigned[r] < 0),
+                key=lambda rr: bin(cand[rr]).count("1"))
+        mask = cand[r]
+        while mask:
+            lsb = mask & -mask
+            c = lsb.bit_length() - 1
+            mask -= lsb
+            res = assign(cand, assigned, r, c)
+            if res:
+                bt(*res)
             if len(sols) >= limit:
                 return
 
-    bt(0)
+    bt([(1 << n) - 1] * n, [-1] * n)
     return sols
 
 
@@ -191,12 +292,16 @@ def generate(size: int = 8, seed: int | None = None) -> Puzzle:
         seed = secrets.randbits(32)
     rng = SharedRng(seed)
     n = size
-    for _restart in range(200):
+    for _restart in range(2000):
         cols = _place_crowns(n, rng)
         intended = tuple(cols)
         reg = _grow_regions(n, cols, rng)
-        for _repair in range(250):
-            sols = find_solutions(n, reg, limit=2)
+        moved: set[tuple[int, int]] = set()  # tabu: never move a cell twice
+        for _repair in range(90):
+            try:
+                sols = find_solutions(n, reg, limit=2, node_budget=300)
+            except _BudgetExceeded:
+                break  # pathological board; restart fresh
             if len(sols) == 1:
                 assert sols[0] == intended
                 return Puzzle(n, tuple(tuple(r) for r in reg), intended, seed)
@@ -207,8 +312,8 @@ def generate(size: int = 8, seed: int | None = None) -> Puzzle:
             cands = []
             for r in range(n):
                 c = alt[r]
-                if c == cols[r]:
-                    continue  # never move an intended crown's cell
+                if c == cols[r] or (r, c) in moved:
+                    continue  # intended crown / tabu (repair cycles)
                 for dr, dc in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     nr, nc = r + dr, c + dc
                     if 0 <= nr < n and 0 <= nc < n:
@@ -220,10 +325,52 @@ def generate(size: int = 8, seed: int | None = None) -> Puzzle:
                 x = reg[r][c]
                 if _region_connected(n, reg, x, exclude=(r, c)):
                     reg[r][c] = y  # alt now uses region y twice -> illegal
+                    moved.add((r, c))
                     break
             else:
                 break  # no safe repair; restart with fresh regions
     raise RuntimeError("could not generate a unique puzzle")  # pragma: no cover
+
+
+def weighted_choice(rng: SharedRng, weights) -> int:
+    """Pick a value from ((value, weight), ...) using the shared RNG."""
+    total = sum(w for _, w in weights)
+    roll = rng.randrange(total)
+    for value, weight in weights:
+        if roll < weight:
+            return value
+        roll -= weight
+    return weights[-1][0]  # pragma: no cover
+
+
+def random_size(rng: SharedRng) -> int:
+    """Weighted random board size 8..12 (see RANDOM_SIZE_WEIGHTS)."""
+    return weighted_choice(rng, RANDOM_SIZE_WEIGHTS)
+
+
+def prefill_count(rng: SharedRng, size: int) -> int:
+    """Weighted number of given queens (see PREFILL_WEIGHTS).
+
+    Capped so at least two queens remain for the player to place.
+    """
+    return min(weighted_choice(rng, PREFILL_WEIGHTS), max(0, size - 2))
+
+
+def choose_prefill(puzzle: Puzzle, rng: SharedRng,
+                   count: int | None = None) -> tuple:
+    """Choose ``count`` solution cells to pre-place as given queens."""
+    if count is None:
+        count = prefill_count(rng, puzzle.size)
+    rows = list(range(puzzle.size))
+    rng.shuffle(rows)
+    return tuple(sorted((r, puzzle.solution[r]) for r in rows[:count]))
+
+
+def with_prefill(puzzle: Puzzle, rng: SharedRng) -> Puzzle:
+    """Return the puzzle with a weighted roll of given queens attached."""
+    from dataclasses import replace
+    return replace(puzzle, given=choose_prefill(puzzle, rng))
+
 
 
 def daily_seed(day: date | None = None, size: int = 8) -> int:

@@ -1,5 +1,7 @@
 # Queens — desktop clone (crowns, not cats)
 
+[![Release binaries](https://github.com/HumbleSpirit/queens-game/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/HumbleSpirit/queens-game/actions/workflows/release.yml)
+
 A showable MVP of the Queens puzzle (LinkedIn Queens / Meowdoku rules,
 but with crowns ♛): one crown in every row, column and colour region,
 crowns never touch — not even diagonally.
@@ -22,9 +24,17 @@ No dependencies. On some Linux distros tkinter is a separate package:
 
 Controls: left click = X mark (drag to paint), right click / double
 click = crown, or use the "Click places" mode toggle (trackpads).
-Board sizes 5×5 … 10×10, timer, Hint (wrong crown / reveal one crown),
+Board sizes 5×5 … 12×12 (12 distinct region colours per lighting
+theme), timer, Hint (wrong crown / reveal one crown),
 Check (conflicts shown red), Daily puzzle (same board on every device,
 seeded by date).
+
+**Random 8–12** mode picks a board size by weight — 8: 30%, 9: 25%,
+10: 20%, 11: 15%, 12: 10% (smaller boards quicker/friendlier, 11/12 a
+rarer challenge). Free games also roll for pre-placed *given* queens
+on correct cells (locked, ringed, excluded from Undo, −10 pts each):
+none 91%, one 5%, two 2.6%, three 1.4% — at least one in 9% of games.
+Weights are constants in `queens/core.py` / `mobile/lib/core.dart`.
 
 ## Accounts, rating, league, multi-device
 
@@ -88,7 +98,7 @@ backend token secret and HTTPS (put uvicorn behind a TLS reverse proxy).
 python -m unittest discover -s tests -v
 ```
 
-Covers: unique-solution generation for every size 5–10, region
+Covers: unique-solution generation for every size 5–12, region
 connectivity, daily determinism, conflict detection, daily rating
 reset, leagues/scoring, password hashing, local account persistence,
 backend register/login/results/leaderboard/reset, SSO placeholder.

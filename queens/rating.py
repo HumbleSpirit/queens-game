@@ -27,14 +27,16 @@ def league_for(points: int) -> str:
 
 
 def score_result(size: int, seconds: float, hints: int = 0,
-                 mistakes: int = 0, daily: bool = False) -> int:
+                 mistakes: int = 0, daily: bool = False,
+                 given: int = 0) -> int:
     """Points for one solved puzzle.  Bigger/faster/cleaner = more."""
-    base = {5: 60, 6: 90, 7: 130, 8: 180, 9: 240, 10: 320}.get(size, 100)
+    base = {5: 60, 6: 90, 7: 130, 8: 180, 9: 240, 10: 320,
+            11: 410, 12: 510}.get(size, 100)
     # Par time grows with the board; beating par adds up to +50%.
     par = 45 * (size - 4) ** 1.35
     speed_bonus = max(0.0, min(0.5, (par - seconds) / par)) if par else 0.0
     points = base * (1.0 + speed_bonus)
-    points -= 15 * hints + 10 * mistakes
+    points -= 15 * hints + 10 * mistakes + 10 * given  # given = head start
     if daily:
         points *= 1.5
     return max(10, round(points))

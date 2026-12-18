@@ -28,7 +28,7 @@ class QueensApp extends StatelessWidget {
   );
 }
 
-enum CellState { empty, x, crown }
+enum CellState { empty, x, crown, given }
 
 class GamePage extends StatefulWidget {
   const GamePage({super.key});
@@ -84,8 +84,13 @@ class _GamePageState extends State<GamePage> {
     await prefs.setString('rating_by_day', jsonEncode(_rating.byDay));
   }
 
-  void _resetCells() =>
-      _cells = List.filled(_puzzle.size * _puzzle.size, CellState.empty);
+  void _resetCells() {
+    _cells = List.filled(_puzzle.size * _puzzle.size, CellState.empty);
+    // Given queens are locked: not in undo history, taps ignore them.
+    for (final i in _puzzle.given) {
+      _cells[i] = CellState.given;
+    }
+  }
 
   void _startTimer() {
     _timer?.cancel();
@@ -99,27 +104,39 @@ class _GamePageState extends State<GamePage> {
     });
   }
 
-  void _newGame({required bool daily, int? size}) {
+  void _newGame({required bool daily, int? size, bool random = false}) {
     setState(() {
-      _size = size ?? _size;
       _isDaily = daily;
-      _puzzle = daily
-          ? dailyPuzzle(size: _size)
-          : generate(size: _size, seed: Random().nextInt(1 << 30));
+      if (daily) {
+        _size = size ?? _size;
+        _puzzle = dailyPuzzle(size: _size);
+      } else {
+        // Weighted size 8..12 (30/25/20/15/10%) in Random mode;
+        // weighted given-queen roll (91% none) on every free game.
+        final rng = SharedRng(Random().nextInt(1 << 30));
+        _size = random ? randomSize(rng) : (size ?? _size);
+        _puzzle = withPrefill(
+          generate(size: _size, seed: Random().nextInt(1 << 30)),
+          rng,
+        );
+      }
       _resetCells();
       _history.clear();
       _hints = 0;
       _mistakes = 0;
       _won = false;
       _elapsed = 0;
-      _status = daily ? 'Daily puzzle' : 'Free play';
+      _status = daily
+          ? 'Daily puzzle'
+          : '$_size×$_size free play'
+                '${_puzzle.given.isEmpty ? '' : ' · ${_puzzle.given.length} given queen(s)'}';
     });
     _startTimer();
   }
 
   Set<int> get _crowns => {
     for (var i = 0; i < _cells.length; i++)
-      if (_cells[i] == CellState.crown) i,
+      if (_cells[i] == CellState.crown || _cells[i] == CellState.given) i,
   };
 
   void _snapshot() {
@@ -136,19 +153,20 @@ class _GamePageState extends State<GamePage> {
   }
 
   void _tap(int i) {
-    if (_won) return;
+    if (_won || _cells[i] == CellState.given) return;
     _snapshot();
     setState(() {
       _cells[i] = switch (_cells[i]) {
         CellState.empty => CellState.x,
         CellState.x => CellState.empty,
         CellState.crown => CellState.empty,
+        CellState.given => CellState.given,
       };
     });
   }
 
   void _crown(int i) {
-    if (_won) return;
+    if (_won || _cells[i] == CellState.given) return;
     _snapshot();
     setState(() {
       _cells[i] = _cells[i] == CellState.crown
@@ -167,6 +185,7 @@ class _GamePageState extends State<GamePage> {
       hints: _hints,
       mistakes: _mistakes,
       daily: _isDaily,
+      given: _puzzle.given.length,
     );
     setState(() {
       _won = true;
@@ -205,7 +224,7 @@ class _GamePageState extends State<GamePage> {
     }
     for (var r = 0; r < n; r++) {
       final i = r * n + _puzzle.solution[r];
-      if (_cells[i] != CellState.crown) {
+      if (_cells[i] != CellState.crown && _cells[i] != CellState.given) {
         _snapshot();
         setState(() {
           _cells[i] = CellState.crown;
@@ -346,8 +365,8 @@ class _GamePageState extends State<GamePage> {
     double w(int nr, int nc) =>
         (nr < 0 || nr >= n || nc < 0 || nc >= n ||
                 _puzzle.regions[nr][nc] != reg)
-            ? 3.0
-            : 1.5;
+            ? 1.6
+            : 0.8;
     final hi = _theme.highlight; // key light, NE bevel
     final hi2 = Color.lerp(_theme.highlight, Colors.white, 0.3)!;
     final sh = _theme.shadow; // SW shadow
@@ -420,11 +439,18 @@ class _GamePageState extends State<GamePage> {
                   DropdownButton<int>(
                     value: _size,
                     items: [
+                      const DropdownMenuItem(
+                        value: 0,
+                        child: Text('Random 8–12'),
+                      ),
                       for (var s = minSize; s <= maxSize; s++)
                         DropdownMenuItem(value: s, child: Text('$s×$s')),
                     ],
-                    onChanged: (s) =>
-                        s == null ? null : _newGame(daily: _isDaily, size: s),
+                    onChanged: (s) => s == null
+                        ? null
+                        : s == 0
+                        ? _newGame(daily: false, random: true)
+                        : _newGame(daily: _isDaily, size: s),
                   ),
                 ],
               ),
@@ -449,18 +475,22 @@ class _GamePageState extends State<GamePage> {
                           onDoubleTap: () => _crown(i),
                           onLongPress: () => _crown(i),
                           child: Container(
+                            // Glass tile on the dark board: rounded,
+                            // small gap, soft top highlight band
+                            // fading down (no harsh diagonal split).
+                            margin: const EdgeInsets.all(1.5),
                             decoration: BoxDecoration(
-                              // Glossy beveled tile: key-light streak
-                              // from the NE, shade pooling to the SW.
+                              borderRadius: BorderRadius.circular(9),
                               gradient: LinearGradient(
-                                begin: Alignment.topRight,
-                                end: Alignment.bottomLeft,
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                stops: const [0.0, 0.45, 1.0],
                                 colors: [
                                   Color.lerp(
                                     _theme.zones[_puzzle.regions[r][c] %
                                         _theme.zones.length],
                                     _theme.highlight,
-                                    0.45,
+                                    0.38,
                                   )!,
                                   _theme.zones[_puzzle.regions[r][c] %
                                       _theme.zones.length],
@@ -468,35 +498,50 @@ class _GamePageState extends State<GamePage> {
                                     _theme.zones[_puzzle.regions[r][c] %
                                         _theme.zones.length],
                                     _theme.shadow,
-                                    0.35,
+                                    0.22,
                                   )!,
                                 ],
                               ),
-                              // Bevel lit from the north-east: matte
-                              // white highlight top/right, matte grey
-                              // shadow bottom/left. No bright region
-                              // borders; wider bevel at region edges.
                               border: _cellBorder(r, c, n,
                                   alert: conflicts.contains(i) ||
                                       dead.cells.contains(i)),
                             ),
                             child: Center(
-                              child: Text(
+                              child: Container(
+                                // Given queens: locked, ringed.
+                                decoration: state == CellState.given
+                                    ? BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: Color.lerp(
+                                            _theme.highlight,
+                                            Colors.white,
+                                            0.4,
+                                          )!,
+                                          width: 2,
+                                        ),
+                                      )
+                                    : null,
+                                padding: const EdgeInsets.all(2),
+                                child: Text(
                                 switch (state) {
                                   CellState.crown => '♛',
+                                  CellState.given => '♛',
                                   CellState.x => '✕',
                                   CellState.empty => '',
                                 },
                                 style: TextStyle(
-                                  fontSize: 300 / n,
+                                  fontSize: state == CellState.x ? 260 / n : 340 / n,
+                                  fontWeight: FontWeight.bold,
                                   color:
                                       conflicts.contains(i) ||
                                           (state == CellState.x &&
                                               dead.cells.contains(i))
                                       ? Colors.redAccent
-                                      : state == CellState.crown
+                                      : state == CellState.crown ||
+                                            state == CellState.given
                                       ? _theme.crown
-                                      : _theme.xMark,
+                                      : const Color(0xFF20242A),
                                   shadows: [
                                     Shadow(
                                       color: _theme.shadow,
@@ -504,6 +549,7 @@ class _GamePageState extends State<GamePage> {
                                       blurRadius: 2,
                                     ),
                                   ],
+                                ),
                                 ),
                               ),
                             ),

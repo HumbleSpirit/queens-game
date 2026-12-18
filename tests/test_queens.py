@@ -13,8 +13,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["QUEENS_HOME"] = tempfile.mkdtemp(prefix="queens-test-")
 
 from queens.accounts import Profile, hash_password, verify_password  # noqa: E402
-from queens.core import (SharedRng, check_placement, daily_puzzle,  # noqa: E402
-                         daily_seed, dead_units, find_solutions, generate)
+from queens.core import (PREFILL_WEIGHTS, RANDOM_SIZE_WEIGHTS, SharedRng,  # noqa: E402
+                         check_placement, choose_prefill, daily_puzzle,
+                         daily_seed, dead_units, find_solutions, generate,
+                         prefill_count, random_size, weighted_choice,
+                         with_prefill)
 from queens.rating import DailyRating, league_for, score_result  # noqa: E402
 from queens.themes import COLD, GOLDEN, blend, theme_for_time
 from queens.sso import decode_id_token_payload, is_configured  # noqa: E402
@@ -23,8 +26,9 @@ from server.logic import Store, make_token, parse_token  # noqa: E402
 
 class TestGenerator(unittest.TestCase):
     def test_unique_solution_all_sizes(self):
-        for size in range(5, 11):
-            for seed in (1, 42, 2026):
+        for size in range(5, 13):
+            # 11/12 generation takes seconds; one seed keeps CI fast.
+            for seed in (1, 42, 2026) if size <= 10 else (42,):
                 p = generate(size=size, seed=seed * 100 + size)
                 sols = find_solutions(size, p.regions, limit=2)
                 self.assertEqual(len(sols), 1, f"size={size} seed={seed}")
@@ -230,7 +234,8 @@ class TestLightingThemes(unittest.TestCase):
 
     def test_theme_palettes_cover_all_sizes(self):
         for theme in (COLD, GOLDEN):
-            self.assertGreaterEqual(len(theme.zones), 10)
+            self.assertGreaterEqual(len(theme.zones), 12)
+            self.assertEqual(len(set(theme.zones)), len(theme.zones))
         self.assertEqual(COLD.base, "#2B3036")
         self.assertEqual(COLD.highlight, "#E8F2FF")
         self.assertEqual(COLD.crown, "#D8AE48")
@@ -241,3 +246,42 @@ class TestLightingThemes(unittest.TestCase):
     def test_blend(self):
         self.assertEqual(blend("#000000", "#ffffff", 0.5), "#808080")
         self.assertEqual(blend("#1B9E4B", "#1B9E4B", 0.7), "#1b9e4b")
+
+
+class TestRandomSetup(unittest.TestCase):
+    def test_weight_tables(self):
+        self.assertEqual(RANDOM_SIZE_WEIGHTS,
+                         ((8, 30), (9, 25), (10, 20), (11, 15), (12, 10)))
+        self.assertEqual(sum(w for _, w in RANDOM_SIZE_WEIGHTS), 100)
+        # Given queens: 91% none, at least one in 9% of games.
+        self.assertEqual(PREFILL_WEIGHTS,
+                         ((0, 910), (1, 50), (2, 26), (3, 14)))
+        self.assertEqual(sum(w for _, w in PREFILL_WEIGHTS), 1000)
+
+    def test_weighted_distribution_seeded(self):
+        rng = SharedRng(20261218)
+        sizes = [random_size(rng) for _ in range(20000)]
+        for size, pct in RANDOM_SIZE_WEIGHTS:
+            share = sizes.count(size) / len(sizes) * 100
+            self.assertAlmostEqual(share, pct, delta=2.0, msg=f"size {size}")
+        rng = SharedRng(20261218)
+        counts = [prefill_count(rng, 10) for _ in range(20000)]
+        for count, permille in PREFILL_WEIGHTS:
+            share = counts.count(count) / len(counts) * 1000
+            self.assertAlmostEqual(share, permille, delta=25,
+                                   msg=f"prefill {count}")
+        self.assertAlmostEqual(
+            sum(1 for c in counts if c > 0) / len(counts), 0.09, delta=0.02)
+
+    def test_prefill_cells_are_solution_and_capped(self):
+        p = generate(size=8, seed=7)
+        given = choose_prefill(p, SharedRng(1), count=3)
+        self.assertEqual(len(given), 3)
+        for r, c in given:
+            self.assertTrue(p.is_solution_cell(r, c))
+        # Cap: at least two queens left for the player.
+        for _ in range(200):
+            self.assertLessEqual(prefill_count(SharedRng(_), 5), 3)
+        p2 = with_prefill(p, SharedRng(42))
+        self.assertTrue(all(p2.is_solution_cell(r, c) for r, c in p2.given))
+        self.assertLess(score_result(8, 60, given=2), score_result(8, 60))

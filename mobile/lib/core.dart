@@ -8,14 +8,27 @@ library;
 import 'dart:math' show Random;
 
 const int minSize = 5;
-const int maxSize = 10;
+const int maxSize = 12;
+
+// Random game setup weights (adjust here; mirrored in queens/core.py).
+// Random size: smaller boards quicker/friendlier, 11/12 rarer challenge.
+const List<List<int>> randomSizeWeights = [
+  [8, 30], [9, 25], [10, 20], [11, 15], [12, 10],
+];
+// Given (pre-placed correct) queens, per-mille: at least one in only
+// 9% of games (0: 91%, 1: 5%, 2: 2.6%, 3: 1.4%).
+const List<List<int>> prefillWeights = [
+  [0, 910], [1, 50], [2, 26], [3, 14],
+];
 
 class Puzzle {
   final int size;
   final List<List<int>> regions; // region id per cell
   final List<int> solution; // solution[row] = crown column
   final int? seed;
-  const Puzzle(this.size, this.regions, this.solution, [this.seed]);
+  final List<int> given; // encoded r*size+c pre-placed correct queens
+  const Puzzle(this.size, this.regions, this.solution,
+      [this.seed, this.given = const []]);
   int regionOf(int r, int c) => regions[r][c];
   bool isSolutionCell(int r, int c) => solution[r] == c;
 }
@@ -127,34 +140,163 @@ List<List<int>> _growRegions(int n, List<int> cols, SharedRng rng) {
   return reg;
 }
 
-/// Backtracking solver; returns up to [limit] solutions.
-List<List<int>> findSolutions(int n, List<List<int>> regions, {int limit = 2}) {
+class _BudgetExceeded implements Exception {}
+
+/// Solver with constraint propagation; returns up to [limit] solutions.
+///
+/// Candidate masks per row; assigning a crown eliminates its column,
+/// region and touching cells. Propagation: naked singles, hidden
+/// singles (column / region). Branching: MRV row, columns ascending.
+/// Deterministic and mirrored exactly in queens/core.py so generation
+/// and the daily board are identical on every platform. This makes
+/// 11x11/12x12 generation feasible. [nodeBudget] bounds search nodes
+/// (generator use) and throws _BudgetExceeded on pathological boards;
+/// node counting is deterministic, so both platforms abandon the
+/// same boards.
+List<List<int>> findSolutions(int n, List<List<int>> regions,
+    {int limit = 2, int? nodeBudget}) {
+  final elim = [
+    for (var r = 0; r < n; r++)
+      [
+        for (var c = 0; c < n; c++)
+          [
+            for (var r2 = 0; r2 < n; r2++)
+              () {
+                var mask = 0;
+                for (var c2 = 0; c2 < n; c2++) {
+                  if (c2 == c ||
+                      regions[r2][c2] == regions[r][c] ||
+                      ((r2 - r).abs() <= 1 && (c2 - c).abs() <= 1)) {
+                    mask |= 1 << c2;
+                  }
+                }
+                return mask;
+              }(),
+          ],
+      ],
+  ];
+  final regCells = List.generate(n, (_) => <List<int>>[]);
+  for (var r = 0; r < n; r++) {
+    for (var c = 0; c < n; c++) {
+      regCells[regions[r][c]].add([r, c]);
+    }
+  }
   final sols = <List<int>>[];
-  final usedCol = <int>{};
-  final usedReg = <int>{};
-  final placed = <int>[];
-  void bt(int row) {
+  var nodes = 0;
+
+  (List<int>, List<int>)? assign(List<int> cand, List<int> assigned, int r, int c) {
+    if ((cand[r] >> c) & 1 == 0) return null;
+    cand = List.of(cand);
+    assigned = List.of(assigned);
+    assigned[r] = c;
+    cand[r] = 1 << c;
+    final e = elim[r][c];
+    for (var r2 = 0; r2 < n; r2++) {
+      if (r2 != r) {
+        cand[r2] &= ~e[r2];
+        if (assigned[r2] < 0 && cand[r2] == 0) return null;
+      }
+    }
+    return (cand, assigned);
+  }
+
+  int bitIndex(int mask) {
+    var i = 0;
+    while ((mask >> i) & 1 == 0) {
+      i++;
+    }
+    return i;
+  }
+
+  (List<int>, List<int>)? propagate(List<int> cand, List<int> assigned) {
+    while (true) {
+      List<int>? move;
+      for (var r = 0; r < n; r++) {
+        // naked single
+        if (assigned[r] < 0 && cand[r] & (cand[r] - 1) == 0) {
+          move = [r, bitIndex(cand[r])];
+          break;
+        }
+      }
+      if (move == null) {
+        // hidden single column
+        for (var c = 0; c < n && move == null; c++) {
+          final rows = [
+            for (var r = 0; r < n; r++)
+              if (assigned[r] < 0 && (cand[r] >> c) & 1 == 1) r,
+          ];
+          if (rows.length == 1) {
+            move = [rows[0], c];
+          } else if (rows.isEmpty && !assigned.contains(c)) {
+            return null;
+          }
+        }
+      }
+      if (move == null) {
+        // hidden single region
+        final usedRegs = {
+          for (var r = 0; r < n; r++)
+            if (assigned[r] >= 0) regions[r][assigned[r]],
+        };
+        for (var rid = 0; rid < n && move == null; rid++) {
+          if (usedRegs.contains(rid)) continue;
+          final cells = [
+            for (final cell in regCells[rid])
+              if (assigned[cell[0]] < 0 && (cand[cell[0]] >> cell[1]) & 1 == 1)
+                cell,
+          ];
+          if (cells.length == 1) {
+            move = cells[0];
+          } else if (cells.isEmpty) {
+            return null;
+          }
+        }
+      }
+      if (move == null) return (cand, assigned);
+      final res = assign(cand, assigned, move[0], move[1]);
+      if (res == null) return null;
+      cand = res.$1;
+      assigned = res.$2;
+    }
+  }
+
+  void bt(List<int> cand, List<int> assigned) {
     if (sols.length >= limit) return;
-    if (row == n) {
-      sols.add(List.of(placed));
+    nodes++;
+    if (nodeBudget != null && nodes > nodeBudget) throw _BudgetExceeded();
+    final res = propagate(cand, assigned);
+    if (res == null) return;
+    cand = res.$1;
+    assigned = res.$2;
+    if (assigned.every((a) => a >= 0)) {
+      sols.add(List.of(assigned));
       return;
     }
+    var bestRow = -1;
+    var bestCount = 1 << 30;
+    for (var r = 0; r < n; r++) {
+      if (assigned[r] >= 0) continue;
+      var count = 0;
+      var m = cand[r];
+      while (m != 0) {
+        count += m & 1;
+        m >>= 1;
+      }
+      if (count < bestCount) {
+        bestCount = count;
+        bestRow = r;
+      }
+    }
+    final r = bestRow;
     for (var c = 0; c < n; c++) {
-      final rid = regions[row][c];
-      if (usedCol.contains(c) || usedReg.contains(rid)) continue;
-      if (placed.isNotEmpty && (c - placed.last).abs() <= 1) continue;
-      usedCol.add(c);
-      usedReg.add(rid);
-      placed.add(c);
-      bt(row + 1);
-      placed.removeLast();
-      usedCol.remove(c);
-      usedReg.remove(rid);
+      if ((cand[r] >> c) & 1 == 0) continue;
+      final next = assign(cand, assigned, r, c);
+      if (next != null) bt(next.$1, next.$2);
       if (sols.length >= limit) return;
     }
   }
 
-  bt(0);
+  bt(List.filled(n, (1 << n) - 1), List.filled(n, -1));
   return sols;
 }
 
@@ -209,11 +351,17 @@ Puzzle generate({int size = 8, int? seed}) {
   final effectiveSeed = seed ?? Random().nextInt(1 << 31);
   final rng = SharedRng(effectiveSeed);
   final n = size;
-  for (var restart = 0; restart < 200; restart++) {
+  for (var restart = 0; restart < 2000; restart++) {
     final cols = _placeCrowns(n, rng);
     final reg = _growRegions(n, cols, rng);
-    for (var repair = 0; repair < 250; repair++) {
-      final sols = findSolutions(n, reg, limit: 2);
+    final moved = <int>{}; // tabu: never move a cell twice (cycles)
+    for (var repair = 0; repair < 90; repair++) {
+      List<List<int>> sols;
+      try {
+        sols = findSolutions(n, reg, limit: 2, nodeBudget: 300);
+      } on _BudgetExceeded {
+        break; // pathological board; restart fresh
+      }
       if (sols.length == 1) {
         return Puzzle(n, reg, List.of(cols), effectiveSeed);
       }
@@ -231,7 +379,7 @@ Puzzle generate({int size = 8, int? seed}) {
       final cands = <List<int>>[]; // [r, c, newRegion]
       for (var r = 0; r < n; r++) {
         final c = alt[r];
-        if (c == cols[r]) continue; // never move an intended crown cell
+        if (c == cols[r] || moved.contains(r * n + c)) continue; // intended / tabu
         for (final d in const [
           [1, 0],
           [-1, 0],
@@ -253,6 +401,7 @@ Puzzle generate({int size = 8, int? seed}) {
         final r = cand[0], c = cand[1], y = cand[2];
         if (_regionConnected(n, reg, reg[r][c], exclude: [r, c])) {
           reg[r][c] = y; // alt now uses region y twice -> illegal
+          moved.add(r * n + c);
           repaired = true;
           break;
         }
@@ -262,6 +411,48 @@ Puzzle generate({int size = 8, int? seed}) {
   }
   throw StateError('could not generate a unique puzzle');
 }
+
+
+/// Pick a value from [[value, weight], ...] using the shared RNG.
+int weightedChoice(SharedRng rng, List<List<int>> weights) {
+  final total = weights.fold(0, (sum, w) => sum + w[1]);
+  var roll = rng.nextInt(total);
+  for (final w in weights) {
+    if (roll < w[1]) return w[0];
+    roll -= w[1];
+  }
+  return weights.last[0];
+}
+
+/// Weighted random board size 8..12 (see randomSizeWeights).
+int randomSize(SharedRng rng) => weightedChoice(rng, randomSizeWeights);
+
+/// Weighted number of given queens (see prefillWeights), capped so
+/// at least two queens remain for the player to place.
+int prefillCount(SharedRng rng, int size) {
+  final rolled = weightedChoice(rng, prefillWeights);
+  final cap = size - 2 < 0 ? 0 : size - 2;
+  return rolled < cap ? rolled : cap;
+}
+
+/// Choose [count] solution cells (encoded) to pre-place as givens.
+List<int> choosePrefill(Puzzle puzzle, SharedRng rng, [int? count]) {
+  final k = count ?? prefillCount(rng, puzzle.size);
+  final rows = [for (var r = 0; r < puzzle.size; r++) r];
+  rng.shuffle(rows);
+  return [
+    for (final r in rows.take(k)) r * puzzle.size + puzzle.solution[r],
+  ]..sort();
+}
+
+/// Puzzle with a weighted roll of given queens attached.
+Puzzle withPrefill(Puzzle puzzle, SharedRng rng) => Puzzle(
+      puzzle.size,
+      puzzle.regions,
+      puzzle.solution,
+      puzzle.seed,
+      choosePrefill(puzzle, rng),
+    );
 
 /// Deterministic daily seed: FNV-1a 32-bit over the date string,
 /// identical in queens/core.py, so desktop and mobile get the same board.

@@ -12,6 +12,7 @@ diagonally.  Conflicting crowns are highlighted red.
 """
 from __future__ import annotations
 
+import secrets
 import threading
 import time
 import tkinter as tk
@@ -19,8 +20,9 @@ from tkinter import messagebox, simpledialog, ttk
 
 from . import sso
 from .accounts import Profile
-from .core import (MAX_SIZE, MIN_SIZE, Puzzle, check_placement,
-                   daily_puzzle, dead_units, generate)
+from .core import (MAX_SIZE, MIN_SIZE, Puzzle, SharedRng, check_placement,
+                   daily_puzzle, dead_units, generate, random_size,
+                   with_prefill)
 from .rating import score_result
 from .themes import COLD, GOLDEN, blend, theme_for_time
 from .sync import SyncClient, SyncError
@@ -47,6 +49,7 @@ class QueensApp(tk.Tk):
         self.finished = False
         self.is_daily = False
         self.history: list[dict] = []  # marks snapshots, for Undo
+        self.cell = CELL
         self.theme_override = None  # None=auto (noon switch), else theme
         self.theme = theme_for_time()
         self._build_ui()
@@ -60,6 +63,7 @@ class QueensApp(tk.Tk):
         ttk.Spinbox(top, from_=MIN_SIZE, to=MAX_SIZE, width=4,
                     textvariable=self.size_var).pack(side="left", padx=4)
         ttk.Button(top, text="New game", command=self.new_game).pack(side="left", padx=2)
+        ttk.Button(top, text="Random 8–12", command=self.random_game).pack(side="left", padx=2)
         ttk.Button(top, text="Daily", command=self.daily_game).pack(side="left", padx=2)
         ttk.Button(top, text="Hint", command=self.hint).pack(side="left", padx=2)
         ttk.Button(top, text="Check", command=self.check).pack(side="left", padx=2)
@@ -125,7 +129,16 @@ class QueensApp(tk.Tk):
 
     # --------------------------------------------------------------- game
     def new_game(self):
-        self._start(generate(size=self.size_var.get()), daily=False)
+        rng = SharedRng(secrets.randbits(32))
+        puzzle = with_prefill(generate(size=self.size_var.get()), rng)
+        self._start(puzzle, daily=False)
+
+    def random_game(self):
+        # Weighted size 8..12 (30/25/20/15/10%), see core weights.
+        rng = SharedRng(secrets.randbits(32))
+        size = random_size(rng)
+        self.size_var.set(size)
+        self._start(with_prefill(generate(size=size), rng), daily=False)
 
     def daily_game(self):
         self._start(daily_puzzle(size=self.size_var.get()), daily=True)
@@ -133,21 +146,26 @@ class QueensApp(tk.Tk):
     def _start(self, puzzle: Puzzle, daily: bool):
         self.puzzle = puzzle
         self.is_daily = daily
-        self.marks = {}
+        # Given queens are locked: not in history, clicks ignore them.
+        self.marks = {cell: "given" for cell in puzzle.given}
         self.history = []
         self.hints = self.mistakes = 0
         self.elapsed = 0.0
         self.started_at = time.monotonic()
         self.finished = False
         n = puzzle.size
-        self.canvas.config(width=n * CELL, height=n * CELL)
+        self.cell = min(CELL, 672 // n)  # 12x12 still fits the window
+        self.canvas.config(width=n * self.cell, height=n * self.cell)
+        given_note = (f" {len(puzzle.given)} given queen(s) pre-placed."
+                      if puzzle.given else "")
         self.status.config(
-            text=("Daily puzzle. " if daily else "") +
-                 "One crown per row, column and colour; crowns never touch.")
+            text=("Daily puzzle. " if daily else f"{n}×{n}. ") +
+                 "One crown per row, column and colour; crowns never touch."
+                 + given_note)
         self._draw()
 
     def _cell_at(self, event) -> tuple[int, int] | None:
-        r, c = event.y // CELL, event.x // CELL
+        r, c = event.y // self.cell, event.x // self.cell
         if self.puzzle and 0 <= r < self.puzzle.size and 0 <= c < self.puzzle.size:
             return r, c
         return None
@@ -165,7 +183,7 @@ class QueensApp(tk.Tk):
 
     def _click(self, event, kind: str):
         cell = self._cell_at(event)
-        if cell is None or self.finished:
+        if cell is None or self.finished or self.marks.get(cell) == "given":
             return
         self._snapshot()
         if self.marks.get(cell) == kind:
@@ -187,7 +205,8 @@ class QueensApp(tk.Tk):
             self._draw()
 
     def crowns(self) -> set[tuple[int, int]]:
-        return {cell for cell, kind in self.marks.items() if kind == "crown"}
+        return {cell for cell, kind in self.marks.items()
+                if kind in ("crown", "given")}
 
     def _draw(self):
         cv, p = self.canvas, self.puzzle
@@ -208,63 +227,67 @@ class QueensApp(tk.Tk):
                      " — Undo (Ctrl+Z) or clear some X.")
         else:
             self.dead_label.config(text="")
+        # Glass tiles on the dark board base: rounded, small gaps,
+        # soft top highlight band fading down (no harsh diagonal
+        # split), gentle shade at the bottom.  Cold LED palette is
+        # unchanged; only the gradient transition is softened.
+        cell = self.cell
+        gap = 2
         for r in range(p.size):
             for c in range(p.size):
-                x0, y0 = c * CELL, r * CELL
+                x0, y0 = c * cell + gap, r * cell + gap
+                x1, y1 = (c + 1) * cell - gap, (r + 1) * cell - gap
                 zone = self.theme.zones[p.regions[r][c] % len(self.theme.zones)]
-                cv.create_rectangle(x0, y0, x0 + CELL, y0 + CELL,
-                                    fill=zone, outline="")
-                # Glossy tile: light streak from the NE key light,
-                # shade pooling to the SW (2D approximation).
-                cv.create_polygon(
-                    x0 + CELL * 0.35, y0, x0 + CELL, y0,
-                    x0 + CELL, y0 + CELL * 0.65,
-                    fill=blend(zone, self.theme.highlight, 0.35), outline="")
-                cv.create_polygon(
-                    x0, y0 + CELL * 0.7, x0 + CELL * 0.3, y0 + CELL,
-                    x0, y0 + CELL,
-                    fill=blend(zone, self.theme.shadow, 0.30), outline="")
+                # Soft vertical gradient in thin bands: highlight at
+                # the top easing into the zone colour, then shade.
+                bands = 10
+                for i in range(bands):
+                    frac = i / (bands - 1)
+                    if frac < 0.45:  # highlight -> zone, eased
+                        k = frac / 0.45
+                        fill = blend(blend(zone, self.theme.highlight, 0.38),
+                                     zone, k * k * (3 - 2 * k))
+                    else:  # zone -> soft bottom shade
+                        k = (frac - 0.45) / 0.55
+                        fill = blend(zone, self.theme.shadow, 0.22 * k)
+                    by0 = y0 + (y1 - y0) * i / bands
+                    by1 = y0 + (y1 - y0) * (i + 1) / bands
+                    inset = 5 if i in (0, bands - 1) else 0  # rounded feel
+                    cv.create_rectangle(x0 + inset, by0, x1 - inset, by1 + 1,
+                                        fill=fill, outline="")
+                # Thin soft edge: light top, dark bottom.
+                cv.create_line(x0 + 4, y0 + 1, x1 - 4, y0 + 1,
+                               fill=blend(self.theme.highlight, "#ffffff", 0.35),
+                               width=2)
+                cv.create_line(x0 + 4, y1 - 1, x1 - 4, y1 - 1,
+                               fill=self.theme.shadow, width=2)
                 if (r, c) in dead["cells"]:
-                    cv.create_rectangle(x0 + 2, y0 + 2, x0 + CELL - 2,
-                                        y0 + CELL - 2, outline="#c00000",
-                                        width=3)
+                    cv.create_rectangle(x0 + 1, y0 + 1, x1 - 1, y1 - 1,
+                                        outline="#ff3030", width=3)
                 mark = self.marks.get((r, c))
+                cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
                 if mark == "x":
-                    cv.create_text(x0 + CELL / 2, y0 + CELL / 2, text="✕",
-                                   font=("TkDefaultFont", 16),
-                                   fill="#c00000" if (r, c) in dead["cells"]
-                                   else self.theme.x_mark)
-                elif mark == "crown":
-                    cv.create_text(  # drop shadow, then gold crown
-                        x0 + CELL / 2 + 1, y0 + CELL / 2 + 2, text=CROWN,
-                        font=("TkDefaultFont", 30), fill=self.theme.shadow)
+                    cv.create_text(cx + 1, cy + 1, text="✕",
+                                   font=("TkDefaultFont", int(cell * 0.42), "bold"),
+                                   fill=blend(self.theme.highlight, "#ffffff", 0.3))
+                    cv.create_text(cx, cy, text="✕",
+                                   font=("TkDefaultFont", int(cell * 0.42), "bold"),
+                                   fill="#ff3030" if (r, c) in dead["cells"]
+                                   else "#20242a")
+                elif mark in ("crown", "given"):
+                    size = int(cell * 0.72)
+                    cv.create_text(cx + 2, cy + 3, text=CROWN,
+                                   font=("TkDefaultFont", size),
+                                   fill=self.theme.shadow)
                     cv.create_text(
-                        x0 + CELL / 2, y0 + CELL / 2, text=CROWN,
-                        font=("TkDefaultFont", 30),
+                        cx, cy, text=CROWN, font=("TkDefaultFont", size),
                         fill="#ff4040" if (r, c) in conflicts
                         else self.theme.crown)
-        # Bevel lit from the north-east: matte white highlight on the
-        # top/right edges, matte grey shadow on the bottom/left edges.
-        # No bright region borders; a slightly wider bevel where the
-        # region changes keeps regions readable.
-        for r in range(p.size):
-            for c in range(p.size):
-                x0, y0 = c * CELL, r * CELL
-                x1, y1 = x0 + CELL, y0 + CELL
-                reg = p.regions[r][c]
-                def edge_w(nr, nc):
-                    return 4 if not (0 <= nr < p.size and 0 <= nc < p.size) \
-                        or p.regions[nr][nc] != reg else 2
-                # NE highlight (top + right), matte white
-                cv.create_line(x0, y0 + 1, x1, y0 + 1,
-                               width=edge_w(r - 1, c), fill=blend(self.theme.highlight, "#ffffff", 0.4))
-                cv.create_line(x1 - 1, y0, x1 - 1, y1,
-                               width=edge_w(r, c + 1), fill=self.theme.highlight)
-                # SW shadow (bottom + left), matte grey
-                cv.create_line(x0, y1 - 1, x1, y1 - 1,
-                               width=edge_w(r + 1, c), fill=self.theme.shadow)
-                cv.create_line(x0 + 1, y0, x0 + 1, y1,
-                               width=edge_w(r, c - 1), fill=blend(self.theme.shadow, "#ffffff", 0.25))
+                    if mark == "given":  # locked: small ring + dot
+                        cv.create_oval(cx - cell * 0.34, cy - cell * 0.34,
+                                       cx + cell * 0.34, cy + cell * 0.34,
+                                       outline=blend(self.theme.highlight,
+                                                     "#ffffff", 0.4), width=2)
 
     def hint(self):
         if self.finished:
@@ -278,7 +301,7 @@ class QueensApp(tk.Tk):
                 return
         for r in range(p.size):
             cell = (r, p.solution[r])
-            if self.marks.get(cell) != "crown":
+            if self.marks.get(cell) not in ("crown", "given"):
                 self._snapshot()
                 self.marks[cell] = "crown"
                 self.hints += 1
@@ -307,7 +330,8 @@ class QueensApp(tk.Tk):
         self.finished = True
         self.elapsed = time.monotonic() - (self.started_at or time.monotonic())
         points = score_result(self.puzzle.size, self.elapsed,
-                              self.hints, self.mistakes, self.is_daily)
+                              self.hints, self.mistakes, self.is_daily,
+                              given=len(self.puzzle.given))
         total = self.profile.rating.add(points)
         self.profile.save()
         self._refresh_account_label()

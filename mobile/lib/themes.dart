@@ -5,7 +5,8 @@
 /// golden-hour theme (v2). A manual override cycles Auto/Cold/Golden.
 ///
 /// The JSON palettes define 8 zones (8x8 board); boards go up to
-/// 10x10, so two extra harmonious zones are appended per theme.
+/// 12x12, so four extra harmonious zones are appended per theme
+/// (teal, indigo, coral pink, lime -- distinct hues/lightness).
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -45,8 +46,10 @@ const coldTheme = LightingTheme(
     Color(0xFF29A8DF),
     Color(0xFFE8C825),
     Color(0xFFC8329B),
-    Color(0xFF12B5A5), // +2 for 9x9/10x10
+    Color(0xFF12B5A5), // +4 to 12x12
     Color(0xFF5B5BD6),
+    Color(0xFFFF6B9D),
+    Color(0xFFA3C614),
   ],
   highlight: Color(0xFFE8F2FF),
   shadow: Color(0xFF1A2026),
@@ -67,8 +70,10 @@ const goldenTheme = LightingTheme(
     Color(0xFF2499C7),
     Color(0xFFE0B92B),
     Color(0xFFB82F8A),
-    Color(0xFF1FA08C), // +2 for 9x9/10x10
+    Color(0xFF1FA08C), // +4 to 12x12
     Color(0xFF5550B8),
+    Color(0xFFD95F7A),
+    Color(0xFF93B81E),
   ],
   highlight: Color(0xFFFFB866),
   shadow: Color(0xFF17120E),

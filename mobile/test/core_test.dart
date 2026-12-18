@@ -6,7 +6,8 @@ import 'package:queens_game/themes.dart';
 void main() {
   test('generator: unique solution for all sizes', () {
     for (var size = minSize; size <= maxSize; size++) {
-      for (final seed in [1, 42, 2026]) {
+      // 11/12 generation takes seconds; one seed keeps CI fast.
+      for (final seed in size <= 10 ? [1, 42, 2026] : [42]) {
         final p = generate(size: size, seed: seed);
         final sols = findSolutions(size, p.regions, limit: 2);
         expect(sols.length, 1, reason: 'size=$size seed=$seed');
@@ -105,7 +106,49 @@ void main() {
     expect(themeForTime(DateTime(2026, 12, 18, 11, 59)), coldTheme);
     expect(themeForTime(DateTime(2026, 12, 18, 12, 0)), goldenTheme);
     expect(themeForTime(DateTime(2026, 12, 18, 23, 59)), goldenTheme);
-    expect(coldTheme.zones.length, greaterThanOrEqualTo(10));
-    expect(goldenTheme.zones.length, greaterThanOrEqualTo(10));
+    expect(coldTheme.zones.length, greaterThanOrEqualTo(12));
+    expect(coldTheme.zones.toSet().length, coldTheme.zones.length);
+    expect(goldenTheme.zones.length, greaterThanOrEqualTo(12));
+    expect(goldenTheme.zones.toSet().length, goldenTheme.zones.length);
+  });
+
+  test('random size + prefill weights (91% no given queens)', () {
+    expect(randomSizeWeights, [
+      [8, 30], [9, 25], [10, 20], [11, 15], [12, 10],
+    ]);
+    expect(prefillWeights, [
+      [0, 910], [1, 50], [2, 26], [3, 14],
+    ]);
+    final rng = SharedRng(20261218);
+    final sizes = [for (var i = 0; i < 20000; i++) randomSize(rng)];
+    for (final w in randomSizeWeights) {
+      final share = sizes.where((s) => s == w[0]).length / sizes.length * 100;
+      expect(share, closeTo(w[1].toDouble(), 2.0), reason: 'size ${w[0]}');
+    }
+    final rng2 = SharedRng(20261218);
+    final counts = [for (var i = 0; i < 20000; i++) prefillCount(rng2, 10)];
+    for (final w in prefillWeights) {
+      final share =
+          counts.where((c) => c == w[0]).length / counts.length * 1000;
+      expect(share, closeTo(w[1].toDouble(), 25), reason: 'prefill ${w[0]}');
+    }
+    expect(counts.where((c) => c > 0).length / counts.length,
+        closeTo(0.09, 0.02));
+  });
+
+  test('prefill cells are solution cells, capped, scoring penalty', () {
+    final p = generate(size: 8, seed: 7);
+    final given = choosePrefill(p, SharedRng(1), 3);
+    expect(given.length, 3);
+    for (final i in given) {
+      expect(p.isSolutionCell(i ~/ 8, i % 8), isTrue);
+    }
+    for (var s = 0; s < 200; s++) {
+      expect(prefillCount(SharedRng(s), 5), lessThanOrEqualTo(3));
+    }
+    expect(scoreResult(size: 8, seconds: 60, given: 2),
+        lessThan(scoreResult(size: 8, seconds: 60)));
+    expect(scoreResult(size: 12, seconds: 60),
+        greaterThan(scoreResult(size: 10, seconds: 60)));
   });
 }

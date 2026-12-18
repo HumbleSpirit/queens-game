@@ -4,8 +4,9 @@ Assumption (stated to the user): auto-switch at local noon --
 before 12:00 the cold hi-tech LED theme (v5), from 12:00 the
 golden-hour theme (v2).  A manual override cycles Auto/Cold/Golden.
 
-The JSON palettes define 8 zones (8x8 board); boards go up to 10x10,
-so two extra harmonious zones are appended per theme.
+The JSON palettes define 8 zones (8x8 board); boards go up to 12x12,
+so four extra harmonious zones are appended per theme (teal, indigo,
+coral pink, lime -- distinct hues/lightness, colourblind-friendlier).
 """
 from __future__ import annotations
 
@@ -33,7 +34,7 @@ COLD = LightingTheme(
     surround="#3B4046",
     zones=("#1B9E4B", "#1E6FD9", "#7B3FD6", "#F07D1A",
            "#D92B2B", "#29A8DF", "#E8C825", "#C8329B",
-           "#12B5A5", "#5B5BD6"),  # +2 for 9x9/10x10
+           "#12B5A5", "#5B5BD6", "#FF6B9D", "#A3C614"),  # +4 to 12x12
     highlight="#E8F2FF",
     shadow="#1A2026",
     crown="#D8AE48",
@@ -46,7 +47,7 @@ GOLDEN = LightingTheme(
     surround="#2E2A27",
     zones=("#208E4A", "#1D5BB8", "#6C34B5", "#E6781E",
            "#C92A2A", "#2499C7", "#E0B92B", "#B82F8A",
-           "#1FA08C", "#5550B8"),  # +2 for 9x9/10x10
+           "#1FA08C", "#5550B8", "#D95F7A", "#93B81E"),  # +4 to 12x12
     highlight="#FFB866",
     shadow="#17120E",
     crown="#E5B542",
