@@ -148,3 +148,12 @@ proves exactly one solution exists.
   glyph ♛ depends on system fonts (fine on Win/Mac, most Linux).
 - Daily reset uses local date on the client and server date on the
   backend; pick one timezone policy for a global league.
+
+## Mobile client (Flutter, Android + iOS)
+
+`mobile/` contains a Flutter client with the same core logic ported to
+Dart (unique-solution generator, daily puzzle, rating/league with daily
+reset), board UI (tap = ✕, double-tap/long-press = ♛), account login,
+SSO placeholder config and sync to the same backend with an offline
+queue. See `mobile/README.md` for scaffolding (`flutter create`) and
+run instructions.
