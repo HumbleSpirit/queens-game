@@ -14,6 +14,7 @@ import 'config.dart';
 import 'core.dart';
 import 'rating.dart';
 import 'sync.dart';
+import 'themes.dart';
 
 void main() => runApp(const QueensApp());
 
@@ -22,23 +23,10 @@ class QueensApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Queens',
-    theme: ThemeData(colorSchemeSeed: Colors.deepPurple),
+    theme: ThemeData(brightness: Brightness.dark, colorSchemeSeed: Colors.amber),
     home: const GamePage(),
   );
 }
-
-const _palette = [
-  Color(0xFFF6C6D9),
-  Color(0xFFBFE3C0),
-  Color(0xFFFDE9A8),
-  Color(0xFFBCD7F5),
-  Color(0xFFE3C8F5),
-  Color(0xFFF9D2B0),
-  Color(0xFFB8ECEC),
-  Color(0xFFF5B8B8),
-  Color(0xFFD9E8B0),
-  Color(0xFFC9C9F0),
-];
 
 enum CellState { empty, x, crown }
 
@@ -62,6 +50,8 @@ class _GamePageState extends State<GamePage> {
   final SyncClient _sync = SyncClient();
   String _status = '';
   final List<List<CellState>> _history = []; // Undo snapshots
+  LightingTheme? _themeOverride; // null = auto (noon switch)
+  LightingTheme _theme = themeForTime();
 
   @override
   void initState() {
@@ -100,7 +90,12 @@ class _GamePageState extends State<GamePage> {
   void _startTimer() {
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!_won && mounted) setState(() => _elapsed++);
+      if (!mounted) return;
+      // Noon crossing swaps the lighting theme in auto mode.
+      if (_themeOverride == null && themeForTime() != _theme) {
+        setState(() => _theme = themeForTime());
+      }
+      if (!_won) setState(() => _elapsed++);
     });
   }
 
@@ -237,6 +232,18 @@ class _GamePageState extends State<GamePage> {
     });
   }
 
+  void _cycleTheme() {
+    // Auto -> Cold -> Golden -> Auto ...
+    setState(() {
+      _themeOverride = switch (_themeOverride) {
+        null => coldTheme,
+        coldTheme => goldenTheme,
+        _ => null,
+      };
+      _theme = _themeOverride ?? themeForTime();
+    });
+  }
+
   Future<void> _showLeaderboard() async {
     String text;
     try {
@@ -341,10 +348,10 @@ class _GamePageState extends State<GamePage> {
                 _puzzle.regions[nr][nc] != reg)
             ? 3.0
             : 1.5;
-    const hi = Color(0xE6FAFAFA); // matte white, NE highlight
-    const hi2 = Color(0xE6F2F2F2);
-    const sh = Color(0xCCB5B5B5); // matte grey, SW shadow
-    const sh2 = Color(0xCCC4C4C4);
+    final hi = _theme.highlight; // key light, NE bevel
+    final hi2 = Color.lerp(_theme.highlight, Colors.white, 0.3)!;
+    final sh = _theme.shadow; // SW shadow
+    final sh2 = Color.lerp(_theme.shadow, Colors.white, 0.25)!;
     return Border(
       top: BorderSide(color: hi, width: w(r - 1, c)),
       right: BorderSide(color: hi2, width: w(r, c + 1)),
@@ -372,9 +379,19 @@ class _GamePageState extends State<GamePage> {
       child: Focus(
         autofocus: true,
         child: Scaffold(
+          backgroundColor: _theme.base,
           appBar: AppBar(
+        backgroundColor: _theme.surround,
+        foregroundColor: Colors.white,
         title: const Text('Queens ♛'),
         actions: [
+          TextButton(
+            onPressed: _cycleTheme,
+            child: Text(
+              '☀ ${_theme.name} (${_themeOverride == null ? 'Auto' : 'Manual'})',
+              style: const TextStyle(color: Colors.white),
+            ),
+          ),
           IconButton(
             icon: const Icon(Icons.leaderboard),
             tooltip: 'League',
@@ -395,9 +412,10 @@ class _GamePageState extends State<GamePage> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text('⏱ $_clock'),
+                  Text('⏱ $_clock', style: const TextStyle(color: Colors.white)),
                   Text(
                     'Today: ${_rating.todayPoints()} pts · ${_rating.league()}',
+                    style: const TextStyle(color: Colors.white),
                   ),
                   DropdownButton<int>(
                     value: _size,
@@ -432,9 +450,28 @@ class _GamePageState extends State<GamePage> {
                           onLongPress: () => _crown(i),
                           child: Container(
                             decoration: BoxDecoration(
-                              color:
-                                  _palette[_puzzle.regions[r][c] %
-                                      _palette.length],
+                              // Glossy beveled tile: key-light streak
+                              // from the NE, shade pooling to the SW.
+                              gradient: LinearGradient(
+                                begin: Alignment.topRight,
+                                end: Alignment.bottomLeft,
+                                colors: [
+                                  Color.lerp(
+                                    _theme.zones[_puzzle.regions[r][c] %
+                                        _theme.zones.length],
+                                    _theme.highlight,
+                                    0.45,
+                                  )!,
+                                  _theme.zones[_puzzle.regions[r][c] %
+                                      _theme.zones.length],
+                                  Color.lerp(
+                                    _theme.zones[_puzzle.regions[r][c] %
+                                        _theme.zones.length],
+                                    _theme.shadow,
+                                    0.35,
+                                  )!,
+                                ],
+                              ),
                               // Bevel lit from the north-east: matte
                               // white highlight top/right, matte grey
                               // shadow bottom/left. No bright region
@@ -456,8 +493,17 @@ class _GamePageState extends State<GamePage> {
                                       conflicts.contains(i) ||
                                           (state == CellState.x &&
                                               dead.cells.contains(i))
-                                      ? Colors.red
-                                      : Colors.black87,
+                                      ? Colors.redAccent
+                                      : state == CellState.crown
+                                      ? _theme.crown
+                                      : _theme.xMark,
+                                  shadows: [
+                                    Shadow(
+                                      color: _theme.shadow,
+                                      offset: const Offset(1, 2),
+                                      blurRadius: 2,
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -491,7 +537,7 @@ class _GamePageState extends State<GamePage> {
             if (_status.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Text(_status, textAlign: TextAlign.center),
+                child: Text(_status, textAlign: TextAlign.center, style: const TextStyle(color: Colors.white)),
               ),
             Padding(
               padding: const EdgeInsets.all(12),

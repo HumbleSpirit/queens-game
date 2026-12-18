@@ -6,7 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -16,6 +16,7 @@ from queens.accounts import Profile, hash_password, verify_password  # noqa: E40
 from queens.core import (SharedRng, check_placement, daily_puzzle,  # noqa: E402
                          daily_seed, dead_units, find_solutions, generate)
 from queens.rating import DailyRating, league_for, score_result  # noqa: E402
+from queens.themes import COLD, GOLDEN, blend, theme_for_time
 from queens.sso import decode_id_token_payload, is_configured  # noqa: E402
 from server.logic import Store, make_token, parse_token  # noqa: E402
 
@@ -218,3 +219,25 @@ class TestDeadUnits(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLightingThemes(unittest.TestCase):
+    def test_noon_switch(self):
+        self.assertIs(theme_for_time(datetime(2026, 12, 18, 0, 0)), COLD)
+        self.assertIs(theme_for_time(datetime(2026, 12, 18, 11, 59)), COLD)
+        self.assertIs(theme_for_time(datetime(2026, 12, 18, 12, 0)), GOLDEN)
+        self.assertIs(theme_for_time(datetime(2026, 12, 18, 23, 59)), GOLDEN)
+
+    def test_theme_palettes_cover_all_sizes(self):
+        for theme in (COLD, GOLDEN):
+            self.assertGreaterEqual(len(theme.zones), 10)
+        self.assertEqual(COLD.base, "#2B3036")
+        self.assertEqual(COLD.highlight, "#E8F2FF")
+        self.assertEqual(COLD.crown, "#D8AE48")
+        self.assertEqual(GOLDEN.base, "#1F1D1B")
+        self.assertEqual(GOLDEN.highlight, "#FFB866")
+        self.assertEqual(GOLDEN.crown, "#E5B542")
+
+    def test_blend(self):
+        self.assertEqual(blend("#000000", "#ffffff", 0.5), "#808080")
+        self.assertEqual(blend("#1B9E4B", "#1B9E4B", 0.7), "#1b9e4b")

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:queens_game/core.dart';
 import 'package:queens_game/rating.dart';
+import 'package:queens_game/themes.dart';
 
 void main() {
   test('generator: unique solution for all sizes', () {
@@ -97,5 +98,14 @@ void main() {
     // One available cell left -> not dead.
     final almost = {for (var c = 0; c < 8; c++) if (c != 2) 3 * 8 + c};
     expect(deadUnits(p, {}, almost).rows, isNot(contains(3)));
+  });
+
+  test('lighting theme switches at local noon', () {
+    expect(themeForTime(DateTime(2026, 12, 18, 0, 0)), coldTheme);
+    expect(themeForTime(DateTime(2026, 12, 18, 11, 59)), coldTheme);
+    expect(themeForTime(DateTime(2026, 12, 18, 12, 0)), goldenTheme);
+    expect(themeForTime(DateTime(2026, 12, 18, 23, 59)), goldenTheme);
+    expect(coldTheme.zones.length, greaterThanOrEqualTo(10));
+    expect(goldenTheme.zones.length, greaterThanOrEqualTo(10));
   });
 }

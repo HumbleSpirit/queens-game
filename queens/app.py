@@ -19,9 +19,10 @@ from tkinter import messagebox, simpledialog, ttk
 
 from . import sso
 from .accounts import Profile
-from .core import (MAX_SIZE, MIN_SIZE, PALETTE, Puzzle, check_placement,
+from .core import (MAX_SIZE, MIN_SIZE, Puzzle, check_placement,
                    daily_puzzle, dead_units, generate)
 from .rating import score_result
+from .themes import COLD, GOLDEN, blend, theme_for_time
 from .sync import SyncClient, SyncError
 
 CELL = 56
@@ -46,6 +47,8 @@ class QueensApp(tk.Tk):
         self.finished = False
         self.is_daily = False
         self.history: list[dict] = []  # marks snapshots, for Undo
+        self.theme_override = None  # None=auto (noon switch), else theme
+        self.theme = theme_for_time()
         self._build_ui()
         self.new_game()
 
@@ -72,8 +75,11 @@ class QueensApp(tk.Tk):
         ttk.Radiobutton(modes, text=f"Crown {CROWN}", value="crown",
                         variable=self.mode).pack(side="left")
         ttk.Label(modes, text="(right/double click = crown, Ctrl+Z = undo)").pack(side="left", padx=6)
+        self.theme_button = ttk.Button(modes, text="", command=self.cycle_theme)
+        self.theme_button.pack(side="right", padx=2)
+        self._refresh_theme_button()
 
-        self.canvas = tk.Canvas(self, highlightthickness=0, bg="white")
+        self.canvas = tk.Canvas(self, highlightthickness=0, bg=self.theme.base)
         self.canvas.pack(padx=8, pady=8)
         self.canvas.bind("<Button-1>", lambda e: self._click(e, self.mode.get()))
         self.canvas.bind("<B1-Motion>", self._drag)
@@ -98,6 +104,18 @@ class QueensApp(tk.Tk):
         ttk.Button(bottom, text="Sync now", command=self.sync_now).pack(side="left", padx=2)
         self._refresh_account_label()
         self.after(500, self._tick)
+
+    def _refresh_theme_button(self):
+        mode = "Auto" if self.theme_override is None else "Manual"
+        self.theme_button.config(text=f"☀ {self.theme.name} ({mode})")
+
+    def cycle_theme(self):
+        # Auto -> Cold -> Golden -> Auto ...
+        self.theme_override = {None: COLD, COLD: GOLDEN}.get(
+            self.theme_override) if self.theme_override is not GOLDEN else None
+        self.theme = self.theme_override or theme_for_time()
+        self._refresh_theme_button()
+        self._draw()
 
     def _refresh_account_label(self):
         pts = self.profile.rating.today_points()
@@ -173,6 +191,7 @@ class QueensApp(tk.Tk):
 
     def _draw(self):
         cv, p = self.canvas, self.puzzle
+        cv.config(bg=self.theme.base)
         cv.delete("all")
         conflicts = check_placement(p, self.crowns())["conflicts"]
         xs = {cell for cell, kind in self.marks.items() if kind == "x"}
@@ -192,10 +211,19 @@ class QueensApp(tk.Tk):
         for r in range(p.size):
             for c in range(p.size):
                 x0, y0 = c * CELL, r * CELL
-                cv.create_rectangle(
-                    x0, y0, x0 + CELL, y0 + CELL,
-                    fill=PALETTE[p.regions[r][c] % len(PALETTE)],
-                    outline="")
+                zone = self.theme.zones[p.regions[r][c] % len(self.theme.zones)]
+                cv.create_rectangle(x0, y0, x0 + CELL, y0 + CELL,
+                                    fill=zone, outline="")
+                # Glossy tile: light streak from the NE key light,
+                # shade pooling to the SW (2D approximation).
+                cv.create_polygon(
+                    x0 + CELL * 0.35, y0, x0 + CELL, y0,
+                    x0 + CELL, y0 + CELL * 0.65,
+                    fill=blend(zone, self.theme.highlight, 0.35), outline="")
+                cv.create_polygon(
+                    x0, y0 + CELL * 0.7, x0 + CELL * 0.3, y0 + CELL,
+                    x0, y0 + CELL,
+                    fill=blend(zone, self.theme.shadow, 0.30), outline="")
                 if (r, c) in dead["cells"]:
                     cv.create_rectangle(x0 + 2, y0 + 2, x0 + CELL - 2,
                                         y0 + CELL - 2, outline="#c00000",
@@ -205,12 +233,16 @@ class QueensApp(tk.Tk):
                     cv.create_text(x0 + CELL / 2, y0 + CELL / 2, text="✕",
                                    font=("TkDefaultFont", 16),
                                    fill="#c00000" if (r, c) in dead["cells"]
-                                   else "#555555")
+                                   else self.theme.x_mark)
                 elif mark == "crown":
+                    cv.create_text(  # drop shadow, then gold crown
+                        x0 + CELL / 2 + 1, y0 + CELL / 2 + 2, text=CROWN,
+                        font=("TkDefaultFont", 30), fill=self.theme.shadow)
                     cv.create_text(
                         x0 + CELL / 2, y0 + CELL / 2, text=CROWN,
                         font=("TkDefaultFont", 30),
-                        fill="#c00000" if (r, c) in conflicts else "#222222")
+                        fill="#ff4040" if (r, c) in conflicts
+                        else self.theme.crown)
         # Bevel lit from the north-east: matte white highlight on the
         # top/right edges, matte grey shadow on the bottom/left edges.
         # No bright region borders; a slightly wider bevel where the
@@ -225,14 +257,14 @@ class QueensApp(tk.Tk):
                         or p.regions[nr][nc] != reg else 2
                 # NE highlight (top + right), matte white
                 cv.create_line(x0, y0 + 1, x1, y0 + 1,
-                               width=edge_w(r - 1, c), fill="#fafafa")
+                               width=edge_w(r - 1, c), fill=blend(self.theme.highlight, "#ffffff", 0.4))
                 cv.create_line(x1 - 1, y0, x1 - 1, y1,
-                               width=edge_w(r, c + 1), fill="#f2f2f2")
+                               width=edge_w(r, c + 1), fill=self.theme.highlight)
                 # SW shadow (bottom + left), matte grey
                 cv.create_line(x0, y1 - 1, x1, y1 - 1,
-                               width=edge_w(r + 1, c), fill="#b5b5b5")
+                               width=edge_w(r + 1, c), fill=self.theme.shadow)
                 cv.create_line(x0 + 1, y0, x0 + 1, y1,
-                               width=edge_w(r, c - 1), fill="#c4c4c4")
+                               width=edge_w(r, c - 1), fill=blend(self.theme.shadow, "#ffffff", 0.25))
 
     def hint(self):
         if self.finished:
@@ -294,6 +326,12 @@ class QueensApp(tk.Tk):
             pass  # submit_result already queues offline
 
     def _tick(self):
+        if self.theme_override is None:
+            current = theme_for_time()  # noon crossing swaps lighting
+            if current is not self.theme:
+                self.theme = current
+                self._refresh_theme_button()
+                self._draw()
         if self.started_at and not self.finished:
             secs = int(time.monotonic() - self.started_at)
             self.timer_label.config(text=f"{secs // 60:02d}:{secs % 60:02d}")

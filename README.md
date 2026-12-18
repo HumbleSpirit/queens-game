@@ -166,3 +166,8 @@ Workflows (in `.github/workflows/`, upload manually if the GitHub App cannot wri
 
 Cut a release: `git tag v0.1.0 && git push origin v0.1.0`
 Android release is debug-signed until a keystore + signing config are added; iOS build is unsigned (sign for TestFlight/App Store).
+
+
+## Lighting themes
+
+Two themes from the design spec: **Cold LED** (v5, dark slate, cool highlights) before local noon and **Golden hour** (v2, charcoal, amber highlights) from 12:00. Switching is automatic (checked every second / on redraw, so crossing noon swaps live); the ☀ button cycles Auto → Cold → Golden → Auto.
