@@ -195,7 +195,7 @@ class QueensApp(tk.Tk):
                 cv.create_rectangle(
                     x0, y0, x0 + CELL, y0 + CELL,
                     fill=PALETTE[p.regions[r][c] % len(PALETTE)],
-                    outline="#888888", width=1)
+                    outline="")
                 if (r, c) in dead["cells"]:
                     cv.create_rectangle(x0 + 2, y0 + 2, x0 + CELL - 2,
                                         y0 + CELL - 2, outline="#c00000",
@@ -211,16 +211,28 @@ class QueensApp(tk.Tk):
                         x0 + CELL / 2, y0 + CELL / 2, text=CROWN,
                         font=("TkDefaultFont", 30),
                         fill="#c00000" if (r, c) in conflicts else "#222222")
-        # Thicker borders between different regions.
+        # Bevel lit from the north-east: matte white highlight on the
+        # top/right edges, matte grey shadow on the bottom/left edges.
+        # No bright region borders; a slightly wider bevel where the
+        # region changes keeps regions readable.
         for r in range(p.size):
             for c in range(p.size):
                 x0, y0 = c * CELL, r * CELL
-                if c + 1 < p.size and p.regions[r][c] != p.regions[r][c + 1]:
-                    cv.create_line(x0 + CELL, y0, x0 + CELL, y0 + CELL,
-                                   width=3, fill="#333333")
-                if r + 1 < p.size and p.regions[r][c] != p.regions[r + 1][c]:
-                    cv.create_line(x0, y0 + CELL, x0 + CELL, y0 + CELL,
-                                   width=3, fill="#333333")
+                x1, y1 = x0 + CELL, y0 + CELL
+                reg = p.regions[r][c]
+                def edge_w(nr, nc):
+                    return 4 if not (0 <= nr < p.size and 0 <= nc < p.size) \
+                        or p.regions[nr][nc] != reg else 2
+                # NE highlight (top + right), matte white
+                cv.create_line(x0, y0 + 1, x1, y0 + 1,
+                               width=edge_w(r - 1, c), fill="#fafafa")
+                cv.create_line(x1 - 1, y0, x1 - 1, y1,
+                               width=edge_w(r, c + 1), fill="#f2f2f2")
+                # SW shadow (bottom + left), matte grey
+                cv.create_line(x0, y1 - 1, x1, y1 - 1,
+                               width=edge_w(r + 1, c), fill="#b5b5b5")
+                cv.create_line(x0 + 1, y0, x0 + 1, y1,
+                               width=edge_w(r, c - 1), fill="#c4c4c4")
 
     def hint(self):
         if self.finished:

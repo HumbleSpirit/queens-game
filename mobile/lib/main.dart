@@ -328,6 +328,29 @@ class _GamePageState extends State<GamePage> {
     }
   }
 
+
+  Border _cellBorder(int r, int c, int n, {required bool alert}) {
+    if (alert) {
+      return Border.all(color: Colors.red, width: 2.5);
+    }
+    final reg = _puzzle.regions[r][c];
+    double w(int nr, int nc) =>
+        (nr < 0 || nr >= n || nc < 0 || nc >= n ||
+                _puzzle.regions[nr][nc] != reg)
+            ? 3.0
+            : 1.5;
+    const hi = Color(0xE6FAFAFA); // matte white, NE highlight
+    const hi2 = Color(0xE6F2F2F2);
+    const sh = Color(0xCCB5B5B5); // matte grey, SW shadow
+    const sh2 = Color(0xCCC4C4C4);
+    return Border(
+      top: BorderSide(color: hi, width: w(r - 1, c)),
+      right: BorderSide(color: hi2, width: w(r, c + 1)),
+      bottom: BorderSide(color: sh, width: w(r + 1, c)),
+      left: BorderSide(color: sh2, width: w(r, c - 1)),
+    );
+  }
+
   String get _clock =>
       '${(_elapsed ~/ 60).toString().padLeft(2, '0')}:${(_elapsed % 60).toString().padLeft(2, '0')}';
 
@@ -410,18 +433,13 @@ class _GamePageState extends State<GamePage> {
                               color:
                                   _palette[_puzzle.regions[r][c] %
                                       _palette.length],
-                              border: Border.all(
-                                color:
-                                    conflicts.contains(i) ||
-                                        dead.cells.contains(i)
-                                    ? Colors.red
-                                    : Colors.black26,
-                                width:
-                                    conflicts.contains(i) ||
-                                        dead.cells.contains(i)
-                                    ? 2.5
-                                    : 0.5,
-                              ),
+                              // Bevel lit from the north-east: matte
+                              // white highlight top/right, matte grey
+                              // shadow bottom/left. No bright region
+                              // borders; wider bevel at region edges.
+                              border: _cellBorder(r, c, n,
+                                  alert: conflicts.contains(i) ||
+                                      dead.cells.contains(i)),
                             ),
                             child: Center(
                               child: Text(
