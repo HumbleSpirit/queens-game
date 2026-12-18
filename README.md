@@ -157,3 +157,12 @@ reset), board UI (tap = ✕, double-tap/long-press = ♛), account login,
 SSO placeholder config and sync to the same backend with an offline
 queue. See `mobile/README.md` for scaffolding (`flutter create`) and
 run instructions.
+
+## GitHub Actions / binary releases
+
+Workflows (in `.github/workflows/`, upload manually if the GitHub App cannot write workflow files):
+- `ci.yml` — Python tests on Windows/Linux/macOS + Flutter analyze/test on push/PR.
+- `release.yml` — on tag `v*`: PyInstaller onefile desktop binaries (Queens-windows.exe / Queens-linux / Queens-macos, no Python needed), Flutter Android APK+AAB, iOS unsigned Runner.app zip; all attached to the GitHub Release. Also runnable via workflow_dispatch (artifacts only).
+
+Cut a release: `git tag v0.1.0 && git push origin v0.1.0`
+Android release is debug-signed until a keystore + signing config are added; iOS build is unsigned (sign for TestFlight/App Store).
