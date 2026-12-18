@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["QUEENS_HOME"] = tempfile.mkdtemp(prefix="queens-test-")
 
 from queens.accounts import Profile, hash_password, verify_password  # noqa: E402
-from queens.core import (check_placement, daily_puzzle, find_solutions,  # noqa: E402
-                         generate)
+from queens.core import (SharedRng, check_placement, daily_puzzle,  # noqa: E402
+                         daily_seed, dead_units, find_solutions, generate)
 from queens.rating import DailyRating, league_for, score_result  # noqa: E402
 from queens.sso import decode_id_token_payload, is_configured  # noqa: E402
 from server.logic import Store, make_token, parse_token  # noqa: E402
@@ -28,6 +28,20 @@ class TestGenerator(unittest.TestCase):
                 sols = find_solutions(size, p.regions, limit=2)
                 self.assertEqual(len(sols), 1, f"size={size} seed={seed}")
                 self.assertEqual(sols[0], p.solution)
+
+    def test_shared_rng_golden_vector_matches_dart(self):
+        # Same vector pinned in mobile/test/core_test.dart: if either side
+        # changes its PRNG/shuffle/seed, desktop and mobile daily boards
+        # diverge and this test must fail there too.
+        rng = SharedRng(42)
+        self.assertEqual([rng.next_u32() for _ in range(5)],
+                         [2581720956, 1925393290, 3661312704,
+                          2876485805, 750819978])
+        self.assertEqual(daily_seed(date(2026, 12, 18), 8), 2892483288)
+        p = daily_puzzle(date(2026, 12, 18), size=8)
+        self.assertEqual(p.solution, (1, 6, 0, 2, 5, 3, 7, 4))
+        self.assertEqual(p.regions[0], (0, 0, 1, 1, 1, 1, 1, 1))
+        self.assertEqual(p.regions[7], (3, 3, 3, 7, 7, 6, 6, 6))
 
     def test_solution_obeys_rules(self):
         p = generate(size=8, seed=7)
@@ -146,6 +160,60 @@ class TestBackendLogic(unittest.TestCase):
             json.dumps({"sub": "g-42"}).encode()).rstrip(b"=").decode()
         token = self.store.login_sso("google", f"hdr.{payload}.sig")
         self.assertEqual(parse_token(token), "google:g-42")
+
+
+class TestDeadUnits(unittest.TestCase):
+    def setUp(self):
+        self.p = generate(size=8, seed=7)
+
+    def test_empty_board_nothing_dead(self):
+        d = dead_units(self.p, set(), set())
+        self.assertEqual(d["rows"], d["cols"])
+        self.assertEqual(d["rows"], set())
+        self.assertEqual(d["regions"], set())
+        self.assertEqual(d["cells"], set())
+
+    def test_row_all_x_is_dead(self):
+        # Screenshot case: a whole row crossed out, no crown in it.
+        xs = {(3, c) for c in range(8)}
+        d = dead_units(self.p, set(), xs)
+        self.assertIn(3, d["rows"])
+        self.assertTrue(all((3, c) in d["cells"] for c in range(8)))
+
+    def test_column_all_x_is_dead(self):
+        xs = {(r, 5) for r in range(8)}
+        d = dead_units(self.p, set(), xs)
+        self.assertIn(5, d["cols"])
+
+    def test_region_all_x_is_dead(self):
+        rid = self.p.regions[0][0]
+        xs = {(r, c) for r in range(8) for c in range(8)
+              if self.p.regions[r][c] == rid}
+        d = dead_units(self.p, set(), xs)
+        self.assertIn(rid, d["regions"])
+
+    def test_crown_blocking_makes_unit_dead_without_x(self):
+        # Crown in row 0 blocks its column/region/neighbours; cross out
+        # the rest of some other row except cells the crown blocks.
+        crown = (0, self.p.solution[0])
+        xs = {(1, c) for c in range(8)
+              if abs(c - crown[1]) > 1 and self.p.regions[1][c] != self.p.regions[0][crown[1]]}
+        d = dead_units(self.p, {crown}, xs)
+        self.assertIn(1, d["rows"])       # remaining cells touch the crown
+        self.assertNotIn(0, d["rows"])    # row with a crown is never dead
+        self.assertNotIn(crown[1], d["cols"])
+
+    def test_partial_correct_solution_nothing_dead(self):
+        crowns = {(r, self.p.solution[r]) for r in range(4)}
+        d = dead_units(self.p, crowns, set())
+        self.assertEqual(d["rows"], set())
+        self.assertEqual(d["cols"], set())
+        self.assertEqual(d["regions"], set())
+
+    def test_one_available_cell_not_dead(self):
+        xs = {(3, c) for c in range(8) if c != 2}
+        d = dead_units(self.p, set(), xs)
+        self.assertNotIn(3, d["rows"])
 
 
 if __name__ == "__main__":

@@ -14,6 +14,19 @@ void main() {
     }
   });
 
+  test('shared RNG golden vector matches Python', () {
+    // Same vector pinned in tests/test_queens.py: if either side changes
+    // its PRNG/shuffle/seed, desktop and mobile daily boards diverge.
+    final rng = SharedRng(42);
+    expect([for (var i = 0; i < 5; i++) rng.nextU32()],
+        [2581720956, 1925393290, 3661312704, 2876485805, 750819978]);
+    expect(dailySeed(DateTime(2026, 12, 18), size: 8), 2892483288);
+    final p = dailyPuzzle(day: DateTime(2026, 12, 18), size: 8);
+    expect(p.solution, [1, 6, 0, 2, 5, 3, 7, 4]);
+    expect(p.regions[0], [0, 0, 1, 1, 1, 1, 1, 1]);
+    expect(p.regions[7], [3, 3, 3, 7, 7, 6, 6, 6]);
+  });
+
   test('daily puzzle is deterministic', () {
     final a = dailyPuzzle(day: DateTime(2026, 12, 18));
     final b = dailyPuzzle(day: DateTime(2026, 12, 18));
@@ -43,5 +56,46 @@ void main() {
     final daily = scoreResult(size: 8, seconds: 60, daily: true);
     expect(daily, greaterThan(plain));
     expect(scoreResult(size: 8, seconds: 60, hints: 2), lessThan(plain));
+  });
+
+  test('deadUnits: empty board and partial solution are not dead', () {
+    final p = generate(size: 8, seed: 7);
+    expect(deadUnits(p, {}, {}).isEmpty, isTrue);
+    final crowns = {for (var r = 0; r < 4; r++) r * 8 + p.solution[r]};
+    expect(deadUnits(p, crowns, {}).isEmpty, isTrue);
+  });
+
+  test('deadUnits: row / column / region all X are dead', () {
+    final p = generate(size: 8, seed: 7);
+    final rowX = {for (var c = 0; c < 8; c++) 3 * 8 + c};
+    expect(deadUnits(p, {}, rowX).rows, contains(3));
+    expect(deadUnits(p, {}, rowX).cells, containsAll(rowX));
+    final colX = {for (var r = 0; r < 8; r++) r * 8 + 5};
+    expect(deadUnits(p, {}, colX).cols, contains(5));
+    final rid = p.regions[0][0];
+    final regX = {
+      for (var r = 0; r < 8; r++)
+        for (var c = 0; c < 8; c++)
+          if (p.regions[r][c] == rid) r * 8 + c,
+    };
+    expect(deadUnits(p, {}, regX).regions, contains(rid));
+  });
+
+  test('deadUnits: crown blocking + X, crown unit never dead', () {
+    final p = generate(size: 8, seed: 7);
+    final crownCol = p.solution[0];
+    final xs = {
+      for (var c = 0; c < 8; c++)
+        if ((c - crownCol).abs() > 1 &&
+            p.regions[1][c] != p.regions[0][crownCol])
+          8 + c,
+    };
+    final d = deadUnits(p, {crownCol}, xs);
+    expect(d.rows, contains(1));
+    expect(d.rows, isNot(contains(0)));
+    expect(d.cols, isNot(contains(crownCol)));
+    // One available cell left -> not dead.
+    final almost = {for (var c = 0; c < 8; c++) if (c != 2) 3 * 8 + c};
+    expect(deadUnits(p, {}, almost).rows, isNot(contains(3)));
   });
 }

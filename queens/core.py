@@ -18,8 +18,7 @@ Generation strategy
 """
 from __future__ import annotations
 
-import hashlib
-import random
+import secrets
 from dataclasses import dataclass
 from datetime import date
 
@@ -46,7 +45,42 @@ class Puzzle:
         return self.solution[row] == col
 
 
-def _place_crowns(n: int, rng: random.Random) -> list[int]:
+class SharedRng:
+    """Mulberry32 PRNG, implemented identically in mobile/lib/core.dart.
+
+    Python's random.Random and Dart's Random produce different streams
+    for the same seed, which made the desktop and mobile daily boards
+    differ.  Every random choice in generation therefore goes through
+    this tiny 32-bit generator plus the shared shuffle below, so a seed
+    yields the exact same board on every platform.  Golden-vector tests
+    on both sides pin the stream.
+    """
+
+    def __init__(self, seed: int):
+        self._state = seed & 0xFFFFFFFF
+
+    def next_u32(self) -> int:
+        self._state = (self._state + 0x6D2B79F5) & 0xFFFFFFFF
+        t = self._state
+        t = ((t ^ (t >> 15)) * (t | 1)) & 0xFFFFFFFF
+        t ^= (t + (((t ^ (t >> 7)) * (t | 61)) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        return (t ^ (t >> 14)) & 0xFFFFFFFF
+
+    def randrange(self, bound: int) -> int:
+        # Rejection sampling, identical in Dart: no modulo bias.
+        limit = (1 << 32) - ((1 << 32) % bound)
+        while True:
+            x = self.next_u32()
+            if x < limit:
+                return x % bound
+
+    def shuffle(self, items: list) -> None:
+        for i in range(len(items) - 1, 0, -1):
+            j = self.randrange(i + 1)
+            items[i], items[j] = items[j], items[i]
+
+
+def _place_crowns(n: int, rng: SharedRng) -> list[int]:
     cols: list[int] = []
     used: set[int] = set()
 
@@ -69,7 +103,7 @@ def _place_crowns(n: int, rng: random.Random) -> list[int]:
     return cols
 
 
-def _grow_regions(n: int, cols: list[int], rng: random.Random) -> list[list[int]]:
+def _grow_regions(n: int, cols: list[int], rng: SharedRng) -> list[list[int]]:
     reg = [[-1] * n for _ in range(n)]
     for r, c in enumerate(cols):
         reg[r][c] = r
@@ -153,7 +187,9 @@ def generate(size: int = 8, seed: int | None = None) -> Puzzle:
     """Generate a puzzle of ``size`` with a unique solution."""
     if not MIN_SIZE <= size <= MAX_SIZE:
         raise ValueError(f"size must be {MIN_SIZE}..{MAX_SIZE}")
-    rng = random.Random(seed)
+    if seed is None:
+        seed = secrets.randbits(32)
+    rng = SharedRng(seed)
     n = size
     for _restart in range(200):
         cols = _place_crowns(n, rng)
@@ -191,10 +227,17 @@ def generate(size: int = 8, seed: int | None = None) -> Puzzle:
 
 
 def daily_seed(day: date | None = None, size: int = 8) -> int:
-    """Deterministic seed so every device gets the same daily puzzle."""
+    """Deterministic seed so every device gets the same daily puzzle.
+
+    FNV-1a 32-bit over the date string, identical in mobile/lib/core.dart.
+    """
     day = day or date.today()
-    digest = hashlib.sha256(f"queens-daily-{day.isoformat()}-{size}".encode())
-    return int.from_bytes(digest.digest()[:8], "big")
+    text = f"queens-daily-{day.isoformat()}-{size}"
+    hash_ = 0x811C9DC5
+    for byte in text.encode():
+        hash_ ^= byte
+        hash_ = (hash_ * 0x01000193) & 0xFFFFFFFF
+    return hash_
 
 
 def daily_puzzle(day: date | None = None, size: int = 8) -> Puzzle:
@@ -224,3 +267,42 @@ def check_placement(puzzle: Puzzle, crowns: set[tuple[int, int]]) -> dict:
                 conflicts.add((r2, c2))
     complete = len(crowns) == puzzle.size and not conflicts
     return {"ok": not conflicts, "conflicts": conflicts, "complete": complete}
+
+
+def dead_units(puzzle: Puzzle, crowns: set[tuple[int, int]],
+               xs: set[tuple[int, int]]) -> dict:
+    """Rows/columns/regions that can no longer receive a crown.
+
+    A cell is unavailable when it is marked X, or a placed crown blocks
+    it (same row, column or region, or touching incl. diagonally).
+    A unit is dead when it has no crown and no available cell left --
+    the classic dead end where an X (or a wrong crown's cascade)
+    crossed out the only remaining spot.  Mirrored in mobile core.dart.
+
+    Returns {'rows', 'cols', 'regions', 'cells'}; cells are the board
+    cells belonging to a dead unit, for highlighting.
+    """
+    n = puzzle.size
+    crown_rows = {r for r, _ in crowns}
+    crown_cols = {c for _, c in crowns}
+    crown_regs = {puzzle.regions[r][c] for r, c in crowns}
+
+    def available(r: int, c: int) -> bool:
+        if (r, c) in xs or (r, c) in crowns:
+            return False
+        if r in crown_rows or c in crown_cols:
+            return False
+        if puzzle.regions[r][c] in crown_regs:
+            return False
+        return all(abs(r - cr) > 1 or abs(c - cc) > 1 for cr, cc in crowns)
+
+    avail = {(r, c) for r in range(n) for c in range(n) if available(r, c)}
+    rows = {r for r in range(n) if r not in crown_rows
+            and not any(rr == r for rr, _ in avail)}
+    cols = {c for c in range(n) if c not in crown_cols
+            and not any(cc == c for _, cc in avail)}
+    regions = {rid for rid in range(n) if rid not in crown_regs
+               and not any(puzzle.regions[r][c] == rid for r, c in avail)}
+    cells = {(r, c) for r in range(n) for c in range(n)
+             if r in rows or c in cols or puzzle.regions[r][c] in regions}
+    return {"rows": rows, "cols": cols, "regions": regions, "cells": cells}

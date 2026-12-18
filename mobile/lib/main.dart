@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'config.dart';
@@ -58,6 +59,7 @@ class _GamePageState extends State<GamePage> {
   final DailyRating _rating = DailyRating();
   final SyncClient _sync = SyncClient();
   String _status = '';
+  final List<List<CellState>> _history = []; // Undo snapshots
 
   @override
   void initState() {
@@ -108,6 +110,7 @@ class _GamePageState extends State<GamePage> {
           ? dailyPuzzle(size: _size)
           : generate(size: _size, seed: Random().nextInt(1 << 30));
       _resetCells();
+      _history.clear();
       _hints = 0;
       _mistakes = 0;
       _won = false;
@@ -122,8 +125,22 @@ class _GamePageState extends State<GamePage> {
       if (_cells[i] == CellState.crown) i,
   };
 
+  void _snapshot() {
+    _history.add(List.of(_cells));
+    if (_history.length > 200) _history.removeAt(0);
+  }
+
+  void _undo() {
+    if (_won || _history.isEmpty) return;
+    setState(() {
+      _cells = _history.removeLast();
+      _status = 'Undone';
+    });
+  }
+
   void _tap(int i) {
     if (_won) return;
+    _snapshot();
     setState(() {
       _cells[i] = switch (_cells[i]) {
         CellState.empty => CellState.x,
@@ -135,6 +152,7 @@ class _GamePageState extends State<GamePage> {
 
   void _crown(int i) {
     if (_won) return;
+    _snapshot();
     setState(() {
       _cells[i] = _cells[i] == CellState.crown
           ? CellState.empty
@@ -179,6 +197,7 @@ class _GamePageState extends State<GamePage> {
     // Remove a wrong crown first, else reveal one correct crown.
     for (final i in _crowns) {
       if (!_puzzle.isSolutionCell(i ~/ n, i % n)) {
+        _snapshot();
         setState(() {
           _cells[i] = CellState.x;
           _hints++;
@@ -190,6 +209,7 @@ class _GamePageState extends State<GamePage> {
     for (var r = 0; r < n; r++) {
       final i = r * n + _puzzle.solution[r];
       if (_cells[i] != CellState.crown) {
+        _snapshot();
         setState(() {
           _cells[i] = CellState.crown;
           _hints++;
@@ -315,8 +335,19 @@ class _GamePageState extends State<GamePage> {
   Widget build(BuildContext context) {
     final n = _puzzle.size;
     final conflicts = checkPlacement(_puzzle, _crowns).conflicts;
-    return Scaffold(
-      appBar: AppBar(
+    final dead = deadUnits(_puzzle, _crowns, {
+      for (var i = 0; i < _cells.length; i++)
+        if (_cells[i] == CellState.x) i,
+    });
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): _undo,
+        const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): _undo,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          appBar: AppBar(
         title: const Text('Queens ♛'),
         actions: [
           IconButton(
@@ -380,10 +411,16 @@ class _GamePageState extends State<GamePage> {
                                   _palette[_puzzle.regions[r][c] %
                                       _palette.length],
                               border: Border.all(
-                                color: conflicts.contains(i)
+                                color:
+                                    conflicts.contains(i) ||
+                                        dead.cells.contains(i)
                                     ? Colors.red
                                     : Colors.black26,
-                                width: conflicts.contains(i) ? 2.5 : 0.5,
+                                width:
+                                    conflicts.contains(i) ||
+                                        dead.cells.contains(i)
+                                    ? 2.5
+                                    : 0.5,
                               ),
                             ),
                             child: Center(
@@ -395,7 +432,10 @@ class _GamePageState extends State<GamePage> {
                                 },
                                 style: TextStyle(
                                   fontSize: 300 / n,
-                                  color: conflicts.contains(i)
+                                  color:
+                                      conflicts.contains(i) ||
+                                          (state == CellState.x &&
+                                              dead.cells.contains(i))
                                       ? Colors.red
                                       : Colors.black87,
                                 ),
@@ -409,6 +449,25 @@ class _GamePageState extends State<GamePage> {
                 ),
               ),
             ),
+            if (!dead.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  'Dead end: no crown can go in '
+                  '${[
+                    for (final r in dead.rows.toList()..sort()) 'row ${r + 1}',
+                    for (final c in dead.cols.toList()..sort())
+                      'column ${c + 1}',
+                    if (dead.regions.isNotEmpty)
+                      '${dead.regions.length} colour region(s)',
+                  ].join(', ')} — Undo or clear some ✕',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.red,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
             if (_status.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -430,17 +489,23 @@ class _GamePageState extends State<GamePage> {
                   ),
                   OutlinedButton(onPressed: _hint, child: const Text('Hint')),
                   OutlinedButton(onPressed: _check, child: const Text('Check')),
+                  OutlinedButton(
+                    onPressed: _history.isEmpty || _won ? null : _undo,
+                    child: const Text('Undo'),
+                  ),
                 ],
               ),
             ),
             const Padding(
               padding: EdgeInsets.only(bottom: 12),
               child: Text(
-                'Tap = ✕ · double-tap / long-press = ♛',
+                'Tap = ✕ · double-tap / long-press = ♛ · Ctrl+Z = undo',
                 style: TextStyle(color: Colors.black54),
               ),
             ),
           ],
+        ),
+      ),
         ),
       ),
     );

@@ -19,7 +19,8 @@ from tkinter import messagebox, simpledialog, ttk
 
 from . import sso
 from .accounts import Profile
-from .core import MAX_SIZE, MIN_SIZE, PALETTE, Puzzle, check_placement, daily_puzzle, generate
+from .core import (MAX_SIZE, MIN_SIZE, PALETTE, Puzzle, check_placement,
+                   daily_puzzle, dead_units, generate)
 from .rating import score_result
 from .sync import SyncClient, SyncError
 
@@ -44,6 +45,7 @@ class QueensApp(tk.Tk):
         self.mistakes = 0
         self.finished = False
         self.is_daily = False
+        self.history: list[dict] = []  # marks snapshots, for Undo
         self._build_ui()
         self.new_game()
 
@@ -58,6 +60,8 @@ class QueensApp(tk.Tk):
         ttk.Button(top, text="Daily", command=self.daily_game).pack(side="left", padx=2)
         ttk.Button(top, text="Hint", command=self.hint).pack(side="left", padx=2)
         ttk.Button(top, text="Check", command=self.check).pack(side="left", padx=2)
+        self.undo_button = ttk.Button(top, text="Undo", command=self.undo)
+        self.undo_button.pack(side="left", padx=2)
         self.timer_label = ttk.Label(top, text="00:00", font=("TkDefaultFont", 12, "bold"))
         self.timer_label.pack(side="right")
 
@@ -67,7 +71,7 @@ class QueensApp(tk.Tk):
         ttk.Radiobutton(modes, text="X", value="x", variable=self.mode).pack(side="left")
         ttk.Radiobutton(modes, text=f"Crown {CROWN}", value="crown",
                         variable=self.mode).pack(side="left")
-        ttk.Label(modes, text="(right/double click = crown)").pack(side="left", padx=6)
+        ttk.Label(modes, text="(right/double click = crown, Ctrl+Z = undo)").pack(side="left", padx=6)
 
         self.canvas = tk.Canvas(self, highlightthickness=0, bg="white")
         self.canvas.pack(padx=8, pady=8)
@@ -76,9 +80,14 @@ class QueensApp(tk.Tk):
         self.canvas.bind("<Button-3>", lambda e: self._click(e, "crown"))
         self.canvas.bind("<Button-2>", lambda e: self._click(e, "crown"))  # macOS
         self.canvas.bind("<Double-Button-1>", lambda e: self._click(e, "crown"))
+        self.bind_all("<Control-z>", lambda e: self.undo())
+        self.bind_all("<Control-Z>", lambda e: self.undo())
 
         self.status = ttk.Label(self, text="", padding=(8, 0))
         self.status.pack(fill="x")
+        self.dead_label = ttk.Label(self, text="", padding=(8, 0),
+                                    foreground="#c00000")
+        self.dead_label.pack(fill="x")
         self.account_label = ttk.Label(self, text="", padding=(8, 0))
         self.account_label.pack(fill="x")
 
@@ -107,6 +116,7 @@ class QueensApp(tk.Tk):
         self.puzzle = puzzle
         self.is_daily = daily
         self.marks = {}
+        self.history = []
         self.hints = self.mistakes = 0
         self.elapsed = 0.0
         self.started_at = time.monotonic()
@@ -124,10 +134,22 @@ class QueensApp(tk.Tk):
             return r, c
         return None
 
+    def _snapshot(self):
+        self.history.append(dict(self.marks))
+        del self.history[:-200]  # cap memory
+
+    def undo(self):
+        if self.finished or not self.history:
+            return
+        self.marks = self.history.pop()
+        self.status.config(text="Undone.")
+        self._draw()
+
     def _click(self, event, kind: str):
         cell = self._cell_at(event)
         if cell is None or self.finished:
             return
+        self._snapshot()
         if self.marks.get(cell) == kind:
             del self.marks[cell]
         else:
@@ -141,6 +163,8 @@ class QueensApp(tk.Tk):
     def _drag(self, event):
         cell = self._cell_at(event)
         if cell and not self.finished and cell not in self.marks:
+            # No snapshot here: the press (_click) already took one, so
+            # the whole drag stroke undoes as a single step.
             self.marks[cell] = "x"
             self._draw()
 
@@ -151,6 +175,20 @@ class QueensApp(tk.Tk):
         cv, p = self.canvas, self.puzzle
         cv.delete("all")
         conflicts = check_placement(p, self.crowns())["conflicts"]
+        xs = {cell for cell, kind in self.marks.items() if kind == "x"}
+        dead = dead_units(p, self.crowns(), xs)
+        self.undo_button.config(
+            state="normal" if self.history and not self.finished else "disabled")
+        if dead["rows"] or dead["cols"] or dead["regions"]:
+            parts = ([f"row {r + 1}" for r in sorted(dead["rows"])] +
+                     [f"column {c + 1}" for c in sorted(dead["cols"])])
+            if dead["regions"]:
+                parts.append(f"{len(dead['regions'])} colour region(s)")
+            self.dead_label.config(
+                text="Dead end: no crown can go in " + ", ".join(parts) +
+                     " — Undo (Ctrl+Z) or clear some X.")
+        else:
+            self.dead_label.config(text="")
         for r in range(p.size):
             for c in range(p.size):
                 x0, y0 = c * CELL, r * CELL
@@ -158,10 +196,16 @@ class QueensApp(tk.Tk):
                     x0, y0, x0 + CELL, y0 + CELL,
                     fill=PALETTE[p.regions[r][c] % len(PALETTE)],
                     outline="#888888", width=1)
+                if (r, c) in dead["cells"]:
+                    cv.create_rectangle(x0 + 2, y0 + 2, x0 + CELL - 2,
+                                        y0 + CELL - 2, outline="#c00000",
+                                        width=3)
                 mark = self.marks.get((r, c))
                 if mark == "x":
                     cv.create_text(x0 + CELL / 2, y0 + CELL / 2, text="✕",
-                                   font=("TkDefaultFont", 16), fill="#555555")
+                                   font=("TkDefaultFont", 16),
+                                   fill="#c00000" if (r, c) in dead["cells"]
+                                   else "#555555")
                 elif mark == "crown":
                     cv.create_text(
                         x0 + CELL / 2, y0 + CELL / 2, text=CROWN,
@@ -191,6 +235,7 @@ class QueensApp(tk.Tk):
         for r in range(p.size):
             cell = (r, p.solution[r])
             if self.marks.get(cell) != "crown":
+                self._snapshot()
                 self.marks[cell] = "crown"
                 self.hints += 1
                 self._draw()

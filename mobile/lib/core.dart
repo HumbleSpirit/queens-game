@@ -3,7 +3,7 @@
 /// Rules: exactly one crown per row, column and colour region;
 /// crowns may not touch, not even diagonally.
 /// Generator proves a unique solution with the solver before returning.
-import 'dart:math';
+import 'dart:math' show Random;
 
 const int minSize = 5;
 const int maxSize = 10;
@@ -18,7 +18,55 @@ class Puzzle {
   bool isSolutionCell(int r, int c) => solution[r] == c;
 }
 
-List<int> _placeCrowns(int n, Random rng) {
+
+/// Mulberry32 PRNG, implemented identically in queens/core.py (SharedRng).
+///
+/// Dart's Random and Python's random.Random produce different streams for
+/// the same seed, which made the desktop and mobile daily boards differ.
+/// Every random choice in generation therefore goes through this tiny
+/// 32-bit generator plus the shared shuffle below, so a seed yields the
+/// exact same board on every platform. Golden-vector tests on both sides
+/// pin the stream.
+/// Exact low-32-bits multiply via 16-bit halves (safe even where ints
+/// are backed by doubles, e.g. Flutter web).
+int _mul32(int a, int b) {
+  final aLo = a & 0xffff, aHi = (a >> 16) & 0xffff;
+  final bLo = b & 0xffff, bHi = (b >> 16) & 0xffff;
+  return (aLo * bLo + ((aLo * bHi + aHi * bLo) << 16)) & 0xffffffff;
+}
+
+class SharedRng {
+  int _state;
+  SharedRng(int seed) : _state = seed & 0xffffffff;
+
+  int nextU32() {
+    _state = (_state + 0x6d2b79f5) & 0xffffffff;
+    var t = _state;
+    t = _mul32(t ^ (t >> 15), t | 1);
+    t ^= (t + _mul32(t ^ (t >> 7), t | 61)) & 0xffffffff;
+    return (t ^ (t >> 14)) & 0xffffffff;
+  }
+
+  /// Rejection sampling, identical in Python: no modulo bias.
+  int nextInt(int bound) {
+    final limit = 4294967296 - (4294967296 % bound);
+    while (true) {
+      final x = nextU32();
+      if (x < limit) return x % bound;
+    }
+  }
+
+  void shuffle<T>(List<T> items) {
+    for (var i = items.length - 1; i > 0; i--) {
+      final j = nextInt(i + 1);
+      final tmp = items[i];
+      items[i] = items[j];
+      items[j] = tmp;
+    }
+  }
+}
+
+List<int> _placeCrowns(int n, SharedRng rng) {
   final cols = <int>[];
   final used = <int>{};
   bool bt(int row) {
@@ -26,7 +74,8 @@ List<int> _placeCrowns(int n, Random rng) {
     final cand = [
       for (var c = 0; c < n; c++)
         if (!used.contains(c) && (row == 0 || (c - cols.last).abs() > 1)) c,
-    ]..shuffle(rng);
+    ];
+    rng.shuffle(cand);
     for (final c in cand) {
       cols.add(c);
       used.add(c);
@@ -41,7 +90,7 @@ List<int> _placeCrowns(int n, Random rng) {
   return cols;
 }
 
-List<List<int>> _growRegions(int n, List<int> cols, Random rng) {
+List<List<int>> _growRegions(int n, List<int> cols, SharedRng rng) {
   final reg = List.generate(n, (_) => List.filled(n, -1));
   for (var r = 0; r < n; r++) {
     reg[r][cols[r]] = r;
@@ -155,7 +204,8 @@ Puzzle generate({int size = 8, int? seed}) {
   if (size < minSize || size > maxSize) {
     throw ArgumentError('size must be $minSize..$maxSize');
   }
-  final rng = Random(seed);
+  final effectiveSeed = seed ?? Random().nextInt(1 << 31);
+  final rng = SharedRng(effectiveSeed);
   final n = size;
   for (var restart = 0; restart < 200; restart++) {
     final cols = _placeCrowns(n, rng);
@@ -163,11 +213,16 @@ Puzzle generate({int size = 8, int? seed}) {
     for (var repair = 0; repair < 250; repair++) {
       final sols = findSolutions(n, reg, limit: 2);
       if (sols.length == 1) {
-        return Puzzle(n, reg, List.of(cols), seed);
+        return Puzzle(n, reg, List.of(cols), effectiveSeed);
       }
       List<int>? alt;
       for (final s in sols) {
-        if (!_sameSolution(s, cols)) alt = s;
+        // First alternative, exactly as in Python: picking the last one
+        // would repair a different solution and diverge the boards.
+        if (!_sameSolution(s, cols)) {
+          alt = s;
+          break;
+        }
       }
       if (alt == null) break;
       final altRegions = {for (var r = 0; r < n; r++) reg[r][alt[r]]};
@@ -190,7 +245,7 @@ Puzzle generate({int size = 8, int? seed}) {
           }
         }
       }
-      cands.shuffle(rng);
+      rng.shuffle(cands);
       var repaired = false;
       for (final cand in cands) {
         final r = cand[0], c = cand[1], y = cand[2];
@@ -206,16 +261,15 @@ Puzzle generate({int size = 8, int? seed}) {
   throw StateError('could not generate a unique puzzle');
 }
 
-/// Deterministic daily seed (FNV-1a over the date string).
-/// Note: Dart's Random differs from Python's, so the mobile daily board
-/// is the same on all mobile devices but not identical to desktop's.
+/// Deterministic daily seed: FNV-1a 32-bit over the date string,
+/// identical in queens/core.py, so desktop and mobile get the same board.
 int dailySeed(DateTime day, {int size = 8}) {
   final s =
       'queens-daily-${day.year}-${day.month.toString().padLeft(2, '0')}-${day.day.toString().padLeft(2, '0')}-$size';
   var hash = 0x811c9dc5;
   for (final unit in s.codeUnits) {
     hash ^= unit;
-    hash = (hash * 0x01000193) & 0x7fffffff;
+    hash = _mul32(hash, 0x01000193);
   }
   return hash;
 }
@@ -272,4 +326,68 @@ PlacementCheck checkPlacement(Puzzle puzzle, Set<int> crowns) {
   }
   final complete = crowns.length == n && conflicts.isEmpty;
   return PlacementCheck(conflicts.isEmpty, conflicts, complete);
+}
+
+class DeadUnits {
+  final Set<int> rows;
+  final Set<int> cols;
+  final Set<int> regions;
+  final Set<int> cells; // encoded r * size + c, for highlighting
+  const DeadUnits(this.rows, this.cols, this.regions, this.cells);
+  bool get isEmpty => rows.isEmpty && cols.isEmpty && regions.isEmpty;
+}
+
+/// Rows/columns/regions that can no longer receive a crown.
+///
+/// A cell is unavailable when marked X, or a placed crown blocks it
+/// (same row, column or region, or touching incl. diagonally). A unit
+/// is dead when it has no crown and no available cell left. Mirrors
+/// dead_units in queens/core.py. [crowns]/[xs] are encoded r*size+c.
+DeadUnits deadUnits(Puzzle puzzle, Set<int> crowns, Set<int> xs) {
+  final n = puzzle.size;
+  final crownRows = {for (final i in crowns) i ~/ n};
+  final crownCols = {for (final i in crowns) i % n};
+  final crownRegs = {
+    for (final i in crowns) puzzle.regions[i ~/ n][i % n],
+  };
+
+  bool available(int r, int c) {
+    final i = r * n + c;
+    if (xs.contains(i) || crowns.contains(i)) return false;
+    if (crownRows.contains(r) || crownCols.contains(c)) return false;
+    if (crownRegs.contains(puzzle.regions[r][c])) return false;
+    for (final j in crowns) {
+      if ((r - j ~/ n).abs() <= 1 && (c - j % n).abs() <= 1) return false;
+    }
+    return true;
+  }
+
+  final avail = <int>{
+    for (var r = 0; r < n; r++)
+      for (var c = 0; c < n; c++)
+        if (available(r, c)) r * n + c,
+  };
+  final rows = <int>{
+    for (var r = 0; r < n; r++)
+      if (!crownRows.contains(r) && !avail.any((i) => i ~/ n == r)) r,
+  };
+  final cols = <int>{
+    for (var c = 0; c < n; c++)
+      if (!crownCols.contains(c) && !avail.any((i) => i % n == c)) c,
+  };
+  final regions = <int>{
+    for (var rid = 0; rid < n; rid++)
+      if (!crownRegs.contains(rid) &&
+          !avail.any((i) => puzzle.regions[i ~/ n][i % n] == rid))
+        rid,
+  };
+  final cells = <int>{
+    for (var r = 0; r < n; r++)
+      for (var c = 0; c < n; c++)
+        if (rows.contains(r) ||
+            cols.contains(c) ||
+            regions.contains(puzzle.regions[r][c]))
+          r * n + c,
+  };
+  return DeadUnits(rows, cols, regions, cells);
 }
