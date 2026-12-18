@@ -14,9 +14,10 @@ jobs:
           - os: windows-latest
             artifact: Queens-windows.exe
             src: dist/Queens.exe
-          - os: ubuntu-latest
-            artifact: Queens-linux
-            src: dist/Queens
+          # Linux paused 2026-12-18: only Windows desktop
+          # - os: ubuntu-latest
+          #   artifact: Queens-linux
+          #   src: dist/Queens
           # macOS paused 2026-12-18: runner too slow
           # - os: macos-latest
           #   artifact: Queens-macos
@@ -48,6 +49,7 @@ jobs:
           files: ${{ matrix.artifact }}
           generate_release_notes: true
   android:
+    if: false # paused 2026-12-18: only Windows desktop
     runs-on: ubuntu-latest
     defaults:
       run:
