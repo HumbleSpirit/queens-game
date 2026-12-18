@@ -17,9 +17,10 @@ jobs:
           - os: ubuntu-latest
             artifact: Queens-linux
             src: dist/Queens
-          - os: macos-latest
-            artifact: Queens-macos
-            src: dist/Queens
+          # macOS paused 2026-12-18: runner too slow
+          # - os: macos-latest
+          #   artifact: Queens-macos
+          #   src: dist/Queens
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -85,6 +86,7 @@ jobs:
             mobile/build/app/outputs/flutter-apk/app-release.apk
             mobile/build/app/outputs/bundle/release/app-release.aab
   ios-unsigned:
+    if: false # paused 2026-12-18: macOS runner too slow
     runs-on: macos-latest
     defaults:
       run:
