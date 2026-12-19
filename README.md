@@ -181,3 +181,5 @@ Android release is debug-signed until a keystore + signing config are added; iOS
 ## Lighting themes
 
 Two themes from the design spec: **Cold LED** (v5, dark slate, cool highlights) before local noon and **Golden hour** (v2, charcoal, amber highlights) from 12:00. Switching is automatic (checked every second / on redraw, so crossing noon swaps live); the ☀ button cycles Auto → Cold → Golden → Auto.
+
+<!-- bump: 2026-12-19 -->
